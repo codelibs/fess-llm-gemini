@@ -239,7 +239,7 @@ mistake to avoid — `thinking.minimal.enabled=true` on a Pro route id sends
 
 ### Default generation parameters
 
-The default model (`rag.llm.gemini.model`) is `gemini-3.1-flash-lite-preview`,
+The default model (`rag.llm.gemini.model`) is `gemini-3.5-flash-lite`,
 chosen as the most cost-effective Gemini option. Other Gemini 3.x models
 (e.g. `gemini-3-flash-preview`, `gemini-3-pro`) and Gemini 2.x models
 (e.g. `gemini-2.5-flash`) are supported by setting the property accordingly.

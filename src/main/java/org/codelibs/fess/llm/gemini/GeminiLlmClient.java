@@ -816,7 +816,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
 
     @Override
     protected String getModel() {
-        return ComponentUtil.getFessConfig().getOrDefault("rag.llm.gemini.model", "gemini-3.1-flash-lite-preview");
+        return ComponentUtil.getFessConfig().getOrDefault("rag.llm.gemini.model", "gemini-3.5-flash-lite");
     }
 
     @Override
@@ -1212,7 +1212,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * field is sent at all: set {@code rag.llm.gemini.thinking.minimal.enabled} to {@code true} or
      * {@code false} to force the level explicitly regardless of model name.
      *
-     * @param model the model id, e.g. {@code "gemini-3-flash"}, {@code "gemini-3.1-flash-lite-preview"}, {@code "gemini-3.1-pro"}.
+     * @param model the model id, e.g. {@code "gemini-3-flash"}, {@code "gemini-3.5-flash-lite"}, {@code "gemini-3.1-pro"}.
      * @return {@code true} when the id is (or is configured as) a model that supports {@code MINIMAL}.
      */
     protected boolean supportsMinimalThinking(final String model) {
