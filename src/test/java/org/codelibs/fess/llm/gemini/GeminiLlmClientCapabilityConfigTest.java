@@ -89,6 +89,12 @@ public class GeminiLlmClientCapabilityConfigTest extends UnitFessTestCase {
     }
 
     @Test
+    public void test_getModel_defaultIsCurrentStableFlashLite() {
+        // The previous default, gemini-3.1-flash-lite-preview, was shut down by Google.
+        assertEquals("gemini-3.5-flash-lite", new GeminiLlmClient().getModel());
+    }
+
+    @Test
     public void test_thinkingLevelEnabled_readFromTheFessConfigChannel() {
         System.setProperty(KEY, "true");
         try {
