@@ -13,7 +13,7 @@ See [Maven Repository](https://repo1.maven.org/maven2/org/codelibs/fess/fess-llm
 
 - Fess 15.x or later
 - Java 21 or later
-- Google Gemini API key
+- A Google Gemini API key, or Google Application Default Credentials for Vertex AI (see [Authentication with ADC / Vertex AI](#authentication-with-adc--vertex-ai))
 
 ## Installation
 
@@ -53,8 +53,13 @@ Configure the following properties in `fess_config.properties`:
 | Property | Default | Description |
 |----------|---------|-------------|
 | `rag.chat.enabled` | `false` | Enable RAG chat feature |
-| `rag.llm.gemini.api.key` | - | Google Gemini API key (required) |
-| `rag.llm.gemini.api.url` | `https://generativelanguage.googleapis.com/v1beta` | Gemini API endpoint URL |
+| `rag.llm.gemini.auth.type` | `api_key` | `api_key` sends the API key below to the Gemini API; `adc` uses Google Application Default Credentials against Vertex AI. See [Authentication with ADC / Vertex AI](#authentication-with-adc--vertex-ai) |
+| `rag.llm.gemini.api.key` | - | Google Gemini API key (required when `auth.type` is `api_key`, ignored with `adc`) |
+| `rag.llm.gemini.api.url` | `https://generativelanguage.googleapis.com/v1beta` | Gemini API endpoint URL (`api_key` mode only) |
+| `rag.llm.gemini.vertex.project` | - | `adc` mode: Google Cloud project that serves and is billed for the requests. When blank: `GOOGLE_CLOUD_PROJECT`, then the project of the credentials |
+| `rag.llm.gemini.vertex.location` | `global` | `adc` mode: Vertex AI location, e.g. `global`, `us-central1`, `asia-northeast1`. When blank: `GOOGLE_CLOUD_LOCATION`, then `global` |
+| `rag.llm.gemini.vertex.api.url` | derived from the location | `adc` mode: base URL including the API version, e.g. `https://us-central1-aiplatform.googleapis.com/v1`. Only for a gateway or a private endpoint |
+| `rag.llm.gemini.adc.credentials.file` | - | `adc` mode: path of a credentials JSON file. When blank, `GOOGLE_APPLICATION_CREDENTIALS` and the rest of the lookup order below apply |
 | `rag.llm.gemini.model` | `gemini-3.5-flash-lite` | Model name (e.g., `gemini-3.1-flash-lite`, `gemini-3.6-flash`) |
 | `rag.llm.gemini.timeout` | `60000` | HTTP request timeout in milliseconds |
 | `rag.llm.gemini.availability.check.interval` | `60` | Interval (seconds) for checking API availability |
@@ -107,7 +112,7 @@ silently ignored.
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `content_chunker.embedding.gemini.api.key` | - | Google Gemini API key (required) |
+| `content_chunker.embedding.gemini.api.key` | - | Google Gemini API key (required; the embedding client does not support `auth.type=adc`) |
 | `content_chunker.embedding.gemini.api.url` | `https://generativelanguage.googleapis.com/v1beta` | Gemini API endpoint URL |
 | `content_chunker.embedding.gemini.model` | `gemini-embedding-001` | Embedding model name |
 | `content_chunker.embedding.gemini.document.task_type` | `RETRIEVAL_DOCUMENT` | Gemini `taskType` sent when embedding document/chunk texts. Set to an empty string to omit the field for models/API versions that don't support it. |
@@ -149,7 +154,9 @@ Lowering `content_chunker.job.bulk_size` does not help on its own: it bounds how
 
 ### Authentication
 
-The plugin authenticates by sending the API key as the `x-goog-api-key` HTTP request header (Google's recommended method). Keys are never appended to the URL as `?key=…`, so they do not appear in URL access logs.
+By default (`rag.llm.gemini.auth.type=api_key`) the plugin authenticates by sending the API key as the `x-goog-api-key` HTTP request header (Google's recommended method). Keys are never appended to the URL as `?key=…`, so they do not appear in URL access logs. Setting nothing changes nothing: this is the behavior of every earlier release.
+
+For organizations that forbid API keys, see the next section.
 
 > **Debug logging and the API key.** Raising the log level from Admin > General (either **Log
 > Level** or **LLM Log Level**) does not log the key — the plugin's own DEBUG output, including
@@ -157,7 +164,93 @@ The plugin authenticates by sending the API key as the `x-goog-api-key` HTTP req
 > `FESS_LOG_LEVEL=debug` does: that raises the *root* logger, which turns on Apache HttpClient's
 > own request-header and wire logging, and `x-goog-api-key` is then written to `logs/fess.log`
 > (and `logs/fess-chunk.log`, for the embedding client) in cleartext. Prefer the admin settings;
-> if you do run whole-system debug, treat those logs as holding a live credential.
+> if you do run whole-system debug, treat those logs as holding a live credential. With
+> `auth.type=adc` the same applies to the `Authorization: Bearer` header of every request and to
+> the form body sent to Google's token endpoint (for `authorized_user` credentials it carries the
+> `client_secret` and `refresh_token`). The plugin itself never logs a token, a key or any part of
+> a credentials file.
+
+### Authentication with ADC / Vertex AI
+
+Some organizations forbid creating Gemini API keys (the console answers "API keys are not allowed
+by your organization's security policy"). Google's documented alternative is Application Default
+Credentials (ADC), and the documented enterprise route for ADC is **Vertex AI**, so
+`rag.llm.gemini.auth.type=adc` switches the chat client from the Gemini API
+(`generativelanguage.googleapis.com`, API key) to the Vertex AI `generateContent` /
+`streamGenerateContent` methods with an OAuth 2.0 bearer token. Request and response JSON are the
+same, so prompts, thinking configuration and streaming behave as with an API key. (Google also
+documents OAuth for the Gemini API itself, but only as a "testing environment" setup that needs a
+custom OAuth client and a restricted scope, so it is not used here.)
+
+```properties
+# conf/system.properties
+rag.llm.name=gemini
+
+# fess_config.properties
+rag.llm.gemini.auth.type=adc
+rag.llm.gemini.vertex.project=my-project
+rag.llm.gemini.vertex.location=global
+rag.llm.gemini.model=gemini-3.5-flash-lite
+```
+
+Then give the Fess process credentials, **one** of:
+
+| Where Fess runs | Credentials | Notes |
+|-----------------|-------------|-------|
+| Developer machine | `gcloud auth application-default login` as the OS user that runs Fess | writes `~/.config/gcloud/application_default_credentials.json` (`%APPDATA%\gcloud\...` on Windows, or under `CLOUDSDK_CONFIG`); an `authorized_user` file |
+| Google Cloud (Compute Engine, GKE, Cloud Run) | the attached service account | nothing to configure; read from the metadata server (`GCE_METADATA_HOST` is honored). Preferred in production: no key file exists |
+| Elsewhere, servers | a service account key file, referenced by `GOOGLE_APPLICATION_CREDENTIALS` or `rag.llm.gemini.adc.credentials.file` | a `service_account` JSON file |
+| Docker | mount the file read-only into the container and set `GOOGLE_APPLICATION_CREDENTIALS` to its path inside the container | e.g. `-v /secure/sa.json:/run/secrets/sa.json:ro -e GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/sa.json` |
+
+The lookup order is Google's: the plugin setting `rag.llm.gemini.adc.credentials.file`, else
+`GOOGLE_APPLICATION_CREDENTIALS`, else the `gcloud` file above, else the metadata server. A file that
+is named but missing or unusable is an error; it is not skipped. Only `service_account` and
+`authorized_user` files are understood. **`external_account` (Workload Identity Federation) and
+`impersonated_service_account` files are rejected with a clear message.** That matters because an
+organization that forbids API keys often also forbids service account keys
+(`iam.disableServiceAccountKeyCreation`); there, use the attached service account on Google Cloud, or
+`gcloud auth application-default login` for a person. The credentials are never entered into
+Fess's settings screens, so no secret is stored in `fess_config.properties`.
+
+What the Google side needs:
+
+- The Vertex AI API (`aiplatform.googleapis.com`) enabled in `vertex.project`.
+- The IAM role **Vertex AI User** (`roles/aiplatform.user`; `aiplatform.endpoints.predict`) for the
+  identity, on that project.
+- If the credentials file names a `quota_project_id`, the plugin sends it as `x-goog-user-project`
+  like Google's own libraries do, and the identity needs `serviceusage.services.use` on it.
+
+How the endpoint is built: `https://{host}/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`
+(or `:streamGenerateContent?alt=sse`), where `{host}` is `aiplatform.googleapis.com` for `global`,
+`aiplatform.us.rep.googleapis.com` / `aiplatform.eu.rep.googleapis.com` for `us` / `eu`, and
+`{location}-aiplatform.googleapis.com` otherwise. A bare model id such as `gemini-3.5-flash-lite`
+is the recommended form: it is placed under `publishers/google/models/`. A route id such as
+`publishers/google/models/gemini-3-flash`, `<publisher>/<model>` or a full
+`projects/.../locations/.../publishers/.../models/...` name is also accepted, but the plugin's
+name rule for thinking settings does not parse route ids, so use
+`rag.llm.gemini.thinking.level.enabled` for them exactly as described in
+[Classifying an unrecognized model id](#classifying-an-unrecognized-model-id). Check that the model
+you choose is served in the location you choose; some models, especially previews, are offered only
+in `global`.
+
+Behavior worth knowing:
+
+- Tokens are fetched on the first request, cached until about five minutes before they expire and
+  renewed by one thread at a time. They are attached to every attempt, so a call that retries for
+  minutes does not keep sending an expired token. A `401` drops the cached token. If a renewal fails
+  while the old token is still valid, the old token is used.
+- The availability check does not call Google. In `adc` mode it checks locally that credentials can be
+  found and the project and location are usable; only when no credentials file exists does it ask the
+  metadata server (a short timeout, not repeated for 30 seconds after a failure; failures are logged
+  at DEBUG only). It does not need an API key. A missing or rejected credential therefore shows
+  up as an `auth_error` on the first chat request, with a message that names the cause and carries no secret.
+- The chat client runs in the Fess web application, so environment variables set for that process are
+  enough. Content chunk embedding (below) is **not** covered by `auth.type`: it still needs an API key.
+
+> **Not verified against the live service.** The implementation follows Google's documentation and
+> Google's own client library, and its tests run against local mock servers for the token endpoint,
+> the metadata server and the model endpoint. It has not been run against Google Cloud. Please report
+> what you find.
 
 ### Extended Thinking
 
@@ -239,11 +332,16 @@ Notes:
 
 ## Gemini API Endpoints Used
 
-The API key is supplied via the `x-goog-api-key` request header on every call (it is not appended to the URL).
+With an API key, supplied via the `x-goog-api-key` request header on every call (it is not appended to the URL):
 
 - `GET /models` - Lists available models for availability checking
 - `POST /models/{model}:generateContent` - Performs chat completion
 - `POST /models/{model}:streamGenerateContent?alt=sse` - Performs streaming chat completion (Server-Sent Events)
+
+With `auth.type=adc` (bearer token, see [Authentication with ADC / Vertex AI](#authentication-with-adc--vertex-ai)); there is no model listing call:
+
+- `POST /v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`
+- `POST /v1/projects/{project}/locations/{location}/publishers/google/models/{model}:streamGenerateContent?alt=sse`
 
 ## Development
 

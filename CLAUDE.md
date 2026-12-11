@@ -121,7 +121,7 @@ Base-class keys (`max.concurrent.requests`, `concurrency.wait.timeout`, the
 `GeminiLlmClient` never names them.
 
 ### Test Infrastructure
-Tests use `UnitFessTestCase` (extends `WebContainerTestCase` from utflute-lastaflute) with `test_app.xml` for DI container setup. HTTP calls are mocked via OkHttp's `MockWebServer`. `GeminiLlmClientTest` creates a `TestableGeminiLlmClient` inner subclass that overrides config methods to point at the mock server; `GeminiEmbeddingClientTest` does the same with `TestableGeminiEmbeddingClient`.
+Tests use `UnitFessTestCase` (extends `WebContainerTestCase` from utflute-lastaflute) with `test_app.xml` for DI container setup. HTTP calls are mocked via OkHttp's `MockWebServer`. The ADC tests (`AdcTokenProviderTest`, `VertexAiUrlTest`) are plain JUnit 5 classes without the DI container; `GeminiLlmClientAdcTest` uses the container like the rest. `GeminiLlmClientTest` creates a `TestableGeminiLlmClient` inner subclass that overrides config methods to point at the mock server; `GeminiEmbeddingClientTest` does the same with `TestableGeminiEmbeddingClient`.
 
 A second seam covers the real (non-overridden) config-read methods on `GeminiEmbeddingClient`: `GeminiEmbeddingClientConfigChannelTest`, plus several `test_get*_notConfigured`/`test_getDimension_*`/`test_getRetryBaseDelayMs_nonNumericValue_returnsDefault` methods in `GeminiEmbeddingClientTest`, construct a plain `new GeminiEmbeddingClient()` (no subclass) and inject values directly into the `systemProperties` component via `ComponentUtil.getSystemProperties().setProperty(...)`/`.remove(...)`, restoring in a `finally` block. That component is a JVM-lifetime singleton shared across test classes (registered as `org.codelibs.fess.unit.TestSystemProperties` in `test_app.xml`), so both test classes override `isUseOneTimeContainer()` to get a fresh container per test method instead of relying on `finally`-only cleanup.
 
@@ -153,6 +153,40 @@ an abnormal `finishReason` such as `SAFETY` / `LANGUAGE` / `RECITATION` /
 
 Gemini API key is sent as the `x-goog-api-key` HTTP header (recommended by
 Google), not via `?key=` query parameter — keys never appear in URL logs.
+
+#### ADC / Vertex AI (`rag.llm.gemini.auth.type=adc`)
+
+`GeminiLlmClient` only. `auth.type` is `api_key` (default, the original behaviour, unchanged) or `adc`;
+every key below is read through `getConfigString(suffix, default)`, i.e. `fess_config.properties`:
+
+| Key | Meaning |
+|-----|---------|
+| `rag.llm.gemini.auth.type` | `api_key` / `adc`; an unrecognized value is WARNed once and treated as `api_key` |
+| `rag.llm.gemini.vertex.project` | project; else `GOOGLE_CLOUD_PROJECT`, else the credentials' project |
+| `rag.llm.gemini.vertex.location` | default `global` (else `GOOGLE_CLOUD_LOCATION`) |
+| `rag.llm.gemini.vertex.api.url` | optional base URL override including the version (default `https://<host>/v1`) |
+| `rag.llm.gemini.adc.credentials.file` | credentials JSON path; else `GOOGLE_APPLICATION_CREDENTIALS`, the gcloud file, the metadata server |
+
+The Vertex AI endpoint is `projects/{p}/locations/{l}/publishers/google/models/{m}:generateContent` /
+`:streamGenerateContent?alt=sse` with `Authorization: Bearer`; request and response JSON are the same as the
+Gemini API's, so `buildRequestBody`, the thinking logic and the stream parser are shared.
+
+- `org.codelibs.fess.gemini.AdcTokenProvider` — credential discovery (service_account JWT-bearer grant,
+  authorized_user refresh-token grant, metadata server), token cache, single-flight refresh. JDK + the plugin's
+  HTTP client only: no Google SDK, no new dependency. `external_account` / `impersonated_service_account` are
+  rejected on purpose. Nothing secret may reach a log or an exception message, and a parse failure of a
+  credentials file is thrown **without its cause** (Jackson quotes the input).
+- `org.codelibs.fess.gemini.VertexAiUrl` — host rules (`global`, `us`/`eu` `.rep.`, regional) and model-id to path
+  mapping, mirroring google-genai's `_api_client.py` / `_transformers.t_model`. Pure functions.
+- `GeminiAdcSupport` — the mode switch, URL building, header application. `GeminiLlmClient` calls it from
+  `checkAvailabilityNow`, `buildApiUrl`, `prepareAuth` (early, so a failure still reaches `streamChat`'s
+  callback), `applyAuth` (inside the retry lambda, so every attempt gets a current token) and, on `401`,
+  drops the cached token.
+- The availability check in `adc` mode is local: it never fetches a token or calls Vertex AI.
+- `GeminiEmbeddingClient` is **not** ADC-aware: Vertex AI's embedding methods differ in shape (see the
+  README), so it still needs `content_chunker.embedding.gemini.api.key`.
+- Tests: `AdcTokenProviderTest`, `VertexAiUrlTest`, `GeminiLlmClientAdcTest` (local mock servers; no
+  credentials needed).
 
 Retries: HTTP `429`, `500`, `503`, `504` are retried, up to
 `rag.llm.gemini.retry.max` *attempts* in total per call — the initial attempt

@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
@@ -135,6 +136,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
         }
     }
 
+    /** The {@code auth.type=adc} (Vertex AI) half of this client. */
+    private final GeminiAdcSupport adcSupport = new GeminiAdcSupport(this::getConfigString, this::getEnv, this::getHttpClient);
+
     /** Test hook; not thread-safe. Set once before invoking streamChat from a single thread. */
     private java.util.function.Consumer<StreamSummary> streamSummaryConsumer;
 
@@ -161,6 +165,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
 
     @Override
     protected boolean checkAvailabilityNow() {
+        if (adcSupport.isAdcMode()) {
+            return adcSupport.isAvailable();
+        }
         final String apiUrl = getApiUrl();
         // Checked before the API key, because an operator who put credentials in the URL has
         // usually left the key unset; reporting only "apiKey is blank" would hide the real problem.
@@ -207,6 +214,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
     @Override
     public LlmChatResponse chat(final LlmChatRequest request) {
         requireNoUserInfoApiUrl();
+        prepareAuth();
         final String model = getModelName(request);
         final String url = buildApiUrl(model, false);
         final Map<String, Object> requestBody = buildRequestBody(request);
@@ -223,10 +231,10 @@ public class GeminiLlmClient extends AbstractLlmClient {
                 logger.debug("[LLM:GEMINI] requestBody={}", json);
             }
             final HttpPost httpRequest = GeminiApiUrl.createPost(url, API_URL_CONFIG_KEY);
-            httpRequest.addHeader("x-goog-api-key", getApiKey());
             httpRequest.setEntity(new StringEntity(json, ContentType.APPLICATION_JSON));
 
             return executeWithRetry("chat", () -> {
+                applyAuth(httpRequest);
                 try (var response = getHttpClient().execute(httpRequest)) {
                     final int statusCode = response.getCode();
                     if (statusCode < 200 || statusCode >= 300) {
@@ -240,6 +248,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
                         }
                         logger.warn("[LLM:GEMINI] API error. url={}, statusCode={}, message={}, body={}", maskApiKeyInUrl(url), statusCode,
                                 response.getReasonPhrase(), errorBody);
+                        adcSupport.onResponseStatus(statusCode);
                         if (isRetryableStatus(statusCode)) {
                             throw new RetryableHttpException(statusCode, response.getReasonPhrase());
                         }
@@ -352,6 +361,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
     public void streamChat(final LlmChatRequest request, final LlmStreamCallback callback) {
         try {
             requireNoUserInfoApiUrl();
+            prepareAuth();
         } catch (final LlmException e) {
             // Mirrors the LlmException handling below: the callback owns the user-visible error.
             callback.onError(e);
@@ -373,10 +383,10 @@ public class GeminiLlmClient extends AbstractLlmClient {
                 logger.debug("[LLM:GEMINI] requestBody={}", json);
             }
             final HttpPost httpRequest = GeminiApiUrl.createPost(url, API_URL_CONFIG_KEY);
-            httpRequest.addHeader("x-goog-api-key", getApiKey());
             httpRequest.setEntity(new StringEntity(json, ContentType.APPLICATION_JSON));
 
             executeWithRetry("streamChat", () -> {
+                applyAuth(httpRequest);
                 try (var response = getHttpClient().execute(httpRequest)) {
                     final int statusCode = response.getCode();
                     if (logger.isDebugEnabled()) {
@@ -395,6 +405,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
                         }
                         logger.warn("[LLM:GEMINI] Streaming API error. url={}, statusCode={}, message={}, body={}", maskApiKeyInUrl(url),
                                 statusCode, response.getReasonPhrase(), errorBody);
+                        adcSupport.onResponseStatus(statusCode);
                         if (isRetryableStatus(statusCode)) {
                             throw new RetryableHttpException(statusCode, response.getReasonPhrase());
                         }
@@ -649,6 +660,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * @return the complete API URL
      */
     protected String buildApiUrl(final String model, final boolean stream) {
+        if (adcSupport.isAdcMode()) {
+            return adcSupport.buildUrl(model, stream);
+        }
         final String apiUrl = getApiUrl();
         final String action = stream ? "streamGenerateContent" : "generateContent";
         final StringBuilder url = new StringBuilder().append(apiUrl).append("/models/").append(model).append(":").append(action);
@@ -656,6 +670,45 @@ public class GeminiLlmClient extends AbstractLlmClient {
             url.append("?alt=sse");
         }
         return url.toString();
+    }
+
+    /**
+     * Resolves what the authentication mode needs before a request is built. A no-op with an API key;
+     * with {@code rag.llm.gemini.auth.type=adc} it fails early, in a place where the failure still
+     * reaches the stream callback, when the project or location is unusable.
+     *
+     * @throws LlmException when the Vertex AI project or location cannot be determined
+     */
+    protected void prepareAuth() {
+        if (adcSupport.isAdcMode()) {
+            adcSupport.prepare();
+        }
+    }
+
+    /**
+     * Authenticates one attempt of a request: the {@code x-goog-api-key} header with an API key, or
+     * {@code Authorization: Bearer} with {@code rag.llm.gemini.auth.type=adc}. Runs for every attempt, so
+     * a long retry sequence never sends an expired token.
+     *
+     * @param httpRequest the request about to be sent
+     * @throws LlmException when no access token can be obtained
+     */
+    protected void applyAuth(final HttpUriRequestBase httpRequest) {
+        if (adcSupport.isAdcMode()) {
+            adcSupport.authenticate(httpRequest);
+        } else {
+            httpRequest.setHeader("x-goog-api-key", getApiKey());
+        }
+    }
+
+    /**
+     * Reads an environment variable; a seam so that tests need not touch the real environment.
+     *
+     * @param name the variable name
+     * @return the value, or {@code null}
+     */
+    protected String getEnv(final String name) {
+        return System.getenv(name);
     }
 
     /**
