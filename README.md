@@ -55,7 +55,7 @@ Configure the following properties in `fess_config.properties`:
 | `rag.chat.enabled` | `false` | Enable RAG chat feature |
 | `rag.llm.gemini.api.key` | - | Google Gemini API key (required) |
 | `rag.llm.gemini.api.url` | `https://generativelanguage.googleapis.com/v1beta` | Gemini API endpoint URL |
-| `rag.llm.gemini.model` | `gemini-3.1-flash-lite-preview` | Model name (e.g., `gemini-3-flash-preview`, `gemini-3.1-pro`, `gemini-2.5-flash`) |
+| `rag.llm.gemini.model` | `gemini-3.5-flash-lite` | Model name (e.g., `gemini-3.1-flash-lite`, `gemini-3.6-flash`) |
 | `rag.llm.gemini.timeout` | `60000` | HTTP request timeout in milliseconds |
 | `rag.llm.gemini.availability.check.interval` | `60` | Interval (seconds) for checking API availability |
 | `rag.llm.gemini.answer.context.max.chars` | `16000` | Maximum characters of retrieved context passed to the `answer` prompt |
@@ -164,7 +164,7 @@ The plugin authenticates by sending the API key as the `x-goog-api-key` HTTP req
 The plugin automatically translates a single request-level `thinkingBudget` (integer token allowance) to whatever shape the resolved model expects:
 
 - **Gemini 2.x** (e.g. `gemini-2.5-flash`) – sent as `thinkingConfig.thinkingBudget` (integer).
-- **Gemini 3.x** (e.g. `gemini-3-flash-preview`, `gemini-3.1-flash-lite-preview`, `gemini-3.1-pro`) – sent as `thinkingConfig.thinkingLevel` with bucket mapping `<=0 → MINIMAL` (Flash / Flash-Lite) or `LOW` (Pro, which does not support `MINIMAL`), `<=4096 → MEDIUM`, `>4096 → HIGH`. `thinkingLevel` and `thinkingBudget` are alternatives per [Google's API documentation](https://ai.google.dev/docs).
+- **Gemini 3.x** (e.g. `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`) – sent as `thinkingConfig.thinkingLevel` with bucket mapping `<=0 → MINIMAL` (Flash / Flash-Lite) or `LOW` (Pro, which does not support `MINIMAL`), `<=4096 → MEDIUM`, `>4096 → HIGH`. `thinkingLevel` and `thinkingBudget` are alternatives per [Google's API documentation](https://ai.google.dev/docs).
 
 Thinking parts (response parts marked `thought: true`) are automatically filtered out before the visible response is delivered. Override per prompt type via `rag.llm.gemini.<type>.thinking.budget`, `rag.llm.gemini.<type>.temperature` and `rag.llm.gemini.<type>.max.tokens` (the visible-output cap; setting `<type>.max.tokens` explicitly also skips the thinking-headroom addition below).
 
