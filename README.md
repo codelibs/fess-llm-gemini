@@ -60,7 +60,7 @@ Configure the following properties in `fess_config.properties`:
 | `rag.llm.gemini.vertex.location` | `global` | `adc` mode: Vertex AI location, e.g. `global`, `us-central1`, `asia-northeast1`. When blank: `GOOGLE_CLOUD_LOCATION`, then `global` |
 | `rag.llm.gemini.vertex.api.url` | derived from the location | `adc` mode: base URL including the API version, e.g. `https://us-central1-aiplatform.googleapis.com/v1`. Only for a gateway or a private endpoint |
 | `rag.llm.gemini.adc.credentials.file` | - | `adc` mode: path of a credentials JSON file. When blank, `GOOGLE_APPLICATION_CREDENTIALS` and the rest of the lookup order below apply |
-| `rag.llm.gemini.model` | `gemini-3.1-flash-lite-preview` | Model name (e.g., `gemini-3-flash-preview`, `gemini-3.1-pro`, `gemini-2.5-flash`) |
+| `rag.llm.gemini.model` | `gemini-3.5-flash-lite` | Model name (e.g., `gemini-3.1-flash-lite`, `gemini-3.6-flash`) |
 | `rag.llm.gemini.timeout` | `60000` | HTTP request timeout in milliseconds |
 | `rag.llm.gemini.availability.check.interval` | `60` | Interval (seconds) for checking API availability |
 | `rag.llm.gemini.answer.context.max.chars` | `16000` | Maximum characters of retrieved context passed to the `answer` prompt |
@@ -257,7 +257,7 @@ Behavior worth knowing:
 The plugin automatically translates a single request-level `thinkingBudget` (integer token allowance) to whatever shape the resolved model expects:
 
 - **Gemini 2.x** (e.g. `gemini-2.5-flash`) – sent as `thinkingConfig.thinkingBudget` (integer).
-- **Gemini 3.x** (e.g. `gemini-3-flash-preview`, `gemini-3.1-flash-lite-preview`, `gemini-3.1-pro`) – sent as `thinkingConfig.thinkingLevel` with bucket mapping `<=0 → MINIMAL` (Flash / Flash-Lite) or `LOW` (Pro, which does not support `MINIMAL`), `<=4096 → MEDIUM`, `>4096 → HIGH`. `thinkingLevel` and `thinkingBudget` are alternatives per [Google's API documentation](https://ai.google.dev/docs).
+- **Gemini 3.x** (e.g. `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`) – sent as `thinkingConfig.thinkingLevel` with bucket mapping `<=0 → MINIMAL` (only for the models Google's [thinking-levels table](https://ai.google.dev/gemini-api/docs/thinking) lists with `minimal`: `gemini-3-flash*`, `gemini-3.1-flash-lite*`, `gemini-3.5-flash-lite*` and `gemini-3.6-flash*`) or `LOW` (every other id, e.g. Pro and `gemini-3.8-flash`, which do not list `minimal`), `<=4096 → MEDIUM`, `>4096 → HIGH`. `thinkingLevel` and `thinkingBudget` are alternatives per [Google's API documentation](https://ai.google.dev/docs).
 
 Thinking parts (response parts marked `thought: true`) are automatically filtered out before the visible response is delivered. Override per prompt type via `rag.llm.gemini.<type>.thinking.budget`, `rag.llm.gemini.<type>.temperature` and `rag.llm.gemini.<type>.max.tokens` (the visible-output cap; setting `<type>.max.tokens` explicitly also skips the thinking-headroom addition below).
 
@@ -281,24 +281,21 @@ Which of the three behaviours above applies to a given model id is normally infe
 | Property | Overrides | `auto` resolves to |
 |----------|-----------|--------------------|
 | `rag.llm.gemini.thinking.level.enabled` | Send `thinkingConfig.thinkingLevel` instead of `thinkingConfig.thinkingBudget` | the model id is Gemini 3 |
-| `rag.llm.gemini.thinking.minimal.enabled` | Allow `MINIMAL` as the lowest `thinkingLevel` (otherwise `LOW`) | `thinking.level.enabled` resolved to true **and** the model id contains `flash` |
+| `rag.llm.gemini.thinking.minimal.enabled` | Allow `MINIMAL` as the lowest `thinkingLevel` (otherwise `LOW`) | `thinking.level.enabled` resolved to true **and** the model id is one the thinking-levels docs list with `minimal` (see above); any other id gets `LOW` |
 | `rag.llm.gemini.thinking.headroom.enabled` | Add the 1024-token thinking headroom to the per-prompt-type default `maxOutputTokens` | `thinking.level.enabled` resolved to true |
 
-Both halves of the name rule are matched case-insensitively, so `GEMINI-3-FLASH` classifies exactly as `gemini-3-flash` does. With every key left at `auto` the chained rows above are exactly the name rule too, since `thinking.level.enabled` then resolves to "the model id is Gemini 3".
+Both halves of the name rule are matched case-insensitively, so `GEMINI-3-FLASH` classifies exactly as `gemini-3-flash` does; the `minimal` list is matched against the last `/`-separated segment of the id, so `publishers/google/models/gemini-3-flash` is treated like `gemini-3-flash`. With every key left at `auto` the chained rows above are exactly the name rule too, since `thinking.level.enabled` then resolves to "the model id is Gemini 3".
 
 Each takes `auto` (the default), `true` or `false`, case-insensitively; a blank value is treated as `auto`, and any other unrecognized value also falls back to `auto` (logging a one-time warning per key/value) rather than `false`, so a typo cannot silently disable a capability. Surrounding whitespace never matters — the config channel returns values already trimmed, and the plugin trims again defensively — so `...enabled=true ` reads as `true`. See [Classifying an unrecognized model id](#classifying-an-unrecognized-model-id) for when and how to use them.
 
 `thinking.level.enabled` is the classification key: set it, and the other two follow it on `auto`.
 Forcing it to `true` on a model id the name rule does not recognise therefore also turns the
 thinking headroom on (so the reply is not truncated) and picks that id's lowest thinking level —
-`MINIMAL` when the id contains `flash`, `LOW` otherwise, which is what Gemini 3 Pro accepts. Set
+`MINIMAL` when the id is on the documented `minimal` list, `LOW` otherwise, which is what Gemini 3 Pro and `gemini-3.8-flash` accept. Set
 `thinking.headroom.enabled` or `thinking.minimal.enabled` explicitly only when you need to
 override that derived answer; each remains independently forceable to `true` or `false`.
 
-Setting `thinking.minimal.enabled=false` is also the only way to reach `LOW` on a Flash model:
-`LOW` has no bucket of its own for a positive `thinkingBudget` (`<=4096` maps to `MEDIUM`,
-`>4096` to `HIGH`), so on the `auto` path a Flash id always maps a non-positive budget to
-`MINIMAL` and never to `LOW`.
+A model whose docs list `minimal` but which is not in the plugin's list yet (a newer Flash id, say) is sent `LOW` on `auto`, because `LOW` is accepted by every text model in the table while `minimal` is not. Set `thinking.minimal.enabled=true` to send `MINIMAL` for the configured model. Conversely, `thinking.minimal.enabled=false` is the way to reach `LOW` on a model that does list `minimal`: `LOW` has no bucket of its own for a positive `thinkingBudget` (`<=4096` maps to `MEDIUM`, `>4096` to `HIGH`).
 
 ### Classifying an unrecognized model id
 

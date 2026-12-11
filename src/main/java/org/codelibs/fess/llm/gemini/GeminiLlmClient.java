@@ -26,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.hc.client5.http.classic.methods.HttpGet;
@@ -80,6 +81,16 @@ public class GeminiLlmClient extends AbstractLlmClient {
     private static final String CONFIG_THINKING_MINIMAL_ENABLED = "thinking.minimal.enabled";
     /** Config key suffix forcing {@link #usesThinkingHeadroom(String)}. */
     private static final String CONFIG_THINKING_HEADROOM_ENABLED = "thinking.headroom.enabled";
+
+    /**
+     * Gemini 3 text model ids that Google's thinking-levels table lists with {@code minimal} among
+     * their supported levels (optionally followed by a {@code -preview*}, {@code -latest} or
+     * numeric revision suffix). Every other id, including a Flash model the table lists without
+     * {@code minimal} such as {@code gemini-3.8-flash}, is sent {@code LOW}, which every listed
+     * text model accepts. Source: https://ai.google.dev/gemini-api/docs/thinking
+     */
+    private static final Pattern MINIMAL_THINKING_MODEL = Pattern
+            .compile("(gemini-3-flash|gemini-3\\.1-flash-lite|gemini-3\\.5-flash-lite|gemini-3\\.6-flash)(-preview.*|-latest|-\\d+)?");
 
     /**
      * Summary of a single streamChat invocation. Exposed for diagnostics, not part of the LLM SPI.
@@ -869,7 +880,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
 
     @Override
     protected String getModel() {
-        return ComponentUtil.getFessConfig().getOrDefault("rag.llm.gemini.model", "gemini-3.1-flash-lite-preview");
+        return ComponentUtil.getFessConfig().getOrDefault("rag.llm.gemini.model", "gemini-3.5-flash-lite");
     }
 
     @Override
@@ -1248,32 +1259,48 @@ public class GeminiLlmClient extends AbstractLlmClient {
 
     /**
      * Detects whether the given Gemini 3 model supports the {@code MINIMAL} thinking level.
-     * Per the official Gemini API docs, {@code MINIMAL} is supported by Gemini 3 Flash and
-     * Gemini 3.1 Flash-Lite (any Gemini 3 id whose name contains {@code "flash"}), but is
-     * NOT supported by Gemini 3 Pro / Gemini 3.1 Pro.
+     * Per the thinking-levels table in the official Gemini API docs, {@code MINIMAL} is listed for
+     * {@code gemini-3-flash-preview}, {@code gemini-3.1-flash-lite}, {@code gemini-3.5-flash-lite}
+     * and {@code gemini-3.6-flash}, and is NOT listed for the Gemini 3 / 3.1 Pro models or for
+     * {@code gemini-3.8-flash} (the docs state "Not supported on Gemini 4 models or
+     * {@code gemini-3.8-flash}"). A Flash id is therefore not enough to imply {@code MINIMAL}.
      *
-     * <p>Defaults ({@code auto}) to the <em>resolved</em> {@link #usesThinkingLevel(String)} plus the
-     * id containing {@code "flash"}, both matched case-insensitively so a differently-cased id such
-     * as {@code "GEMINI-3-FLASH"} classifies the same as its lowercase form. Chaining to the
-     * resolved sibling rather than to the raw {@link #isGemini3(String)} name rule means forcing
-     * {@code rag.llm.gemini.thinking.level.enabled} on an unrecognised id still picks the right
-     * level for it: {@code MINIMAL} for a route id naming a Flash model, {@code LOW} for a Pro one,
-     * which is what Pro accepts. With every key unset this is identical to the old
-     * {@code isGemini3}-based inference, because {@code usesThinkingLevel} then <em>is</em>
-     * {@code isGemini3}. The capability still keeps its own key because it names a distinct wire
-     * effect — which level string is sent at a non-positive budget, as opposed to which thinking
-     * field is sent at all: set {@code rag.llm.gemini.thinking.minimal.enabled} to {@code true} or
-     * {@code false} to force the level explicitly regardless of model name.
+     * <p>Defaults ({@code auto}) to the <em>resolved</em> {@link #usesThinkingLevel(String)} plus
+     * membership in that documented list ({@link #MINIMAL_THINKING_MODEL}), matched
+     * case-insensitively against the last path segment of the id so a differently-cased id such as
+     * {@code "GEMINI-3-FLASH"} or a route id such as {@code "publishers/google/models/gemini-3-flash"}
+     * classifies like its plain form. An id that is not in the list - including a newer or
+     * undocumented Flash id - gets {@code LOW}, the level every listed text model accepts, rather
+     * than a {@code MINIMAL} that may be rejected with HTTP 400. Chaining to the resolved sibling
+     * rather than to the raw {@link #isGemini3(String)} name rule means forcing
+     * {@code rag.llm.gemini.thinking.level.enabled} on an unrecognised id still picks a level for
+     * it. The capability keeps its own key because it names a distinct wire effect - which level
+     * string is sent at a non-positive budget, as opposed to which thinking field is sent at all:
+     * set {@code rag.llm.gemini.thinking.minimal.enabled} to {@code true} or {@code false} to force
+     * the level explicitly regardless of model name, e.g. {@code true} for a new model whose docs
+     * list {@code minimal}.
      *
-     * @param model the model id, e.g. {@code "gemini-3-flash"}, {@code "gemini-3.1-flash-lite-preview"}, {@code "gemini-3.1-pro"}.
+     * @param model the model id, e.g. {@code "gemini-3-flash"}, {@code "gemini-3.5-flash-lite"}, {@code "gemini-3.1-pro"}.
      * @return {@code true} when the id is (or is configured as) a model that supports {@code MINIMAL}.
      */
     protected boolean supportsMinimalThinking(final String model) {
-        // StringUtil.isNotBlank is load-bearing, not decoration: usesThinkingLevel can return true
-        // for a blank/null model when the key is forced, so it no longer shields toLowerCase the
-        // way the old isGemini3(model) leading term did.
-        return resolveCapability(CONFIG_THINKING_MINIMAL_ENABLED,
-                () -> usesThinkingLevel(model) && StringUtil.isNotBlank(model) && model.toLowerCase(Locale.ROOT).contains("flash"));
+        return resolveCapability(CONFIG_THINKING_MINIMAL_ENABLED, () -> usesThinkingLevel(model) && listsMinimalThinking(model));
+    }
+
+    /**
+     * Applies {@link #MINIMAL_THINKING_MODEL} to the last path segment of the model id,
+     * case-insensitively. Blank-safe: a forced {@code usesThinkingLevel} can reach here with a
+     * blank id.
+     *
+     * @param model the model id.
+     * @return {@code true} when the thinking-levels docs list {@code minimal} for this id.
+     */
+    static boolean listsMinimalThinking(final String model) {
+        if (StringUtil.isBlank(model)) {
+            return false;
+        }
+        final String id = model.trim().toLowerCase(Locale.ROOT);
+        return MINIMAL_THINKING_MODEL.matcher(id.substring(id.lastIndexOf('/') + 1)).matches();
     }
 
     /**
@@ -1282,8 +1309,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * {@code <=0 -> MINIMAL} (when {@code model} supports it, otherwise {@code LOW}),
      * {@code <=4096 -> MEDIUM}, {@code >4096 -> HIGH}.
      *
-     * <p>{@code MINIMAL} is supported on Gemini 3 Flash / Gemini 3.1 Flash-Lite but not on
-     * Gemini 3 Pro, so the {@code budget <= 0} branch is model-dependent.
+     * <p>{@code MINIMAL} is only listed for some Gemini 3 models (see
+     * {@link #supportsMinimalThinking(String)}), so the {@code budget <= 0} branch is
+     * model-dependent.
      *
      * @param budget the requested thinking budget in tokens.
      * @param model the resolved model id, used to decide whether {@code MINIMAL} is supported.
