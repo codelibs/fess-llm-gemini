@@ -176,9 +176,13 @@ translates the request-level `thinkingBudget` to whichever field
 
 - Gemini 2.x: `thinkingBudget` is sent as-is.
 - Gemini 3.x: `thinkingBudget` is mapped to `thinkingLevel`. The `<=0`
-  bucket is model-aware: it maps to `MINIMAL` on Gemini 3 Flash and Gemini
-  3.1 Flash-Lite (which support `MINIMAL`), and to `LOW` on Gemini 3 Pro /
-  Gemini 3.1 Pro (which do not). `<=4096` maps to `MEDIUM`, `>4096` to
+  bucket is model-aware: it maps to `MINIMAL` only for ids the thinking-levels table
+  at <https://ai.google.dev/gemini-api/docs/thinking> lists with `minimal`
+  (`gemini-3-flash*`, `gemini-3.1-flash-lite*`, `gemini-3.5-flash-lite*`,
+  `gemini-3.6-flash*`; `MINIMAL_THINKING_MODEL`), and to `LOW` for every other id
+  (Gemini 3 / 3.1 Pro, `gemini-3.8-flash`, unlisted or newer ids) because `LOW` is
+  listed for every Gemini 3 text model while `minimal` is not (the docs say it is
+  "Not supported on Gemini 4 models or `gemini-3.8-flash`"). `<=4096` maps to `MEDIUM`, `>4096` to
   `HIGH`.
 
 On `auto`, `isGemini3` matches only `gemini-3-*`, `gemini-3.*` and exactly
@@ -201,7 +205,7 @@ generation also avoids a key name that ages against Gemini generations the way
 | Property | Overrides | `auto` resolves to |
 |----------|-----------|--------------------|
 | `rag.llm.gemini.thinking.level.enabled` | `usesThinkingLevel(model)` - send `thinkingLevel` instead of `thinkingBudget` | `isGemini3(model)` |
-| `rag.llm.gemini.thinking.minimal.enabled` | `supportsMinimalThinking(model)` - allow `MINIMAL` as the lowest level | `usesThinkingLevel(model)` and the id contains `flash` (case-insensitive; a blank id is guarded, since a forced `usesThinkingLevel` no longer shields the `toLowerCase`) |
+| `rag.llm.gemini.thinking.minimal.enabled` | `supportsMinimalThinking(model)` - allow `MINIMAL` as the lowest level | `usesThinkingLevel(model)` and the id is on the documented `minimal` list (`listsMinimalThinking`: case-insensitive, matched on the last `/` segment, blank-safe); an unlisted id gets `LOW`, not `MINIMAL` |
 | `rag.llm.gemini.thinking.headroom.enabled` | `usesThinkingHeadroom(model)` - add `GEMINI3_THINKING_HEADROOM` to the per-prompt-type default `maxOutputTokens` (see [Default generation parameters](#default-generation-parameters)) | `usesThinkingLevel(model)` |
 
 With all three keys unset the chained rows collapse back onto the name rule,
@@ -225,11 +229,12 @@ exists to catch exactly that regression.
 *which* level string is sent at a non-positive budget, not *whether* a level string
 is sent — so it keeps its own key even though it derives from `usesThinkingLevel`
 on `auto`: an operator who forces `thinking.level.enabled=true` for a Gemini 3 Pro
-route id gets `LOW` from the derivation (the id has no `flash` in it), and can
-force `MINIMAL` on or off from there. Note also that `LOW` has no bucket of its
-own above zero (`<=4096` is `MEDIUM`, `>4096` is `HIGH`), so on a Flash model the
-only route to `LOW` is a non-positive budget with `thinking.minimal.enabled=false`
-— a combination the `auto` path cannot produce.
+route id gets `LOW` from the derivation (the id is not on the `minimal` list), and can
+force `MINIMAL` on or off from there; the same key lets an operator opt a newly
+released model into `MINIMAL` once its docs list it. Note also that `LOW` has no bucket of its
+own above zero (`<=4096` is `MEDIUM`, `>4096` is `HIGH`), so on a model that lists
+`minimal` the only route to `LOW` is a non-positive budget with
+`thinking.minimal.enabled=false`.
 
 Because the derivation is chained, `thinking.level.enabled=true` on its own is the
 correct way to classify an unrecognised Gemini 3 id: it also turns on the headroom
@@ -254,7 +259,7 @@ the JSON reasoning field and the polite multi-bullet "document not found"
 message can both exceed 256 visible tokens in Japanese.
 
 Because Gemini 3.x always emits some thinking tokens (even at the lowest
-`thinkingLevel` bucket — `MINIMAL` on Flash/Flash-Lite, `LOW` on Pro — which
+`thinkingLevel` bucket — `MINIMAL` on models listing it, `LOW` otherwise — which
 is the bucket `thinkingBudget=0` maps to), the default `maxOutputTokens` is
 **headroom-aware**: when `usesThinkingHeadroom(model)` is true (on `auto` that
 means whenever `usesThinkingLevel(model)` is true — by default, a Gemini 3.x
