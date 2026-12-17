@@ -5,10 +5,6 @@ Gemini LLM Plugin for Fess
 
 This plugin provides Google Gemini integration for Fess's RAG (Retrieval-Augmented Generation) features. It enables Fess to use Google Gemini models for AI-powered search capabilities including intent detection, answer generation, document summarization, and FAQ handling.
 
-## Download
-
-See [Maven Repository](https://repo1.maven.org/maven2/org/codelibs/fess/fess-llm-gemini/).
-
 ## Requirements
 
 - Fess 15.x or later
@@ -17,11 +13,16 @@ See [Maven Repository](https://repo1.maven.org/maven2/org/codelibs/fess/fess-llm
 
 ## Installation
 
-1. Download the plugin JAR from the Maven Repository
-2. Place it in your Fess plugin directory
-3. Restart Fess
+Install it from the Fess admin UI, under System > Plugin, or place the jar
+manually:
 
-For detailed instructions, see the [Plugin Administration Guide](https://fess.codelibs.org/14.19/admin/plugin-guide.html).
+1. Download `fess-llm-gemini-X.X.X.jar` from the
+   [CodeLibs repository](https://maven.codelibs.org/release/org/codelibs/fess/fess-llm-gemini/)
+   (15.7.0 and earlier are on
+   [Maven Central](https://repo1.maven.org/maven2/org/codelibs/fess/fess-llm-gemini/)).
+2. Copy it to `$FESS_HOME/app/WEB-INF/plugin` (`/usr/share/fess/app/WEB-INF/plugin`
+   for a package install).
+3. Restart Fess.
 
 ## Configuration
 
