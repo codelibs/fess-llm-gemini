@@ -42,7 +42,7 @@ reading a different config prefix through a different config channel (see
   - `streamChat()` - streaming via `streamGenerateContent` with manual JSON brace-depth parsing
   - `checkAvailabilityNow()` - health check via `GET /models`
   - `buildRequestBody()` - converts Fess's `LlmMessage` list to Gemini's format (system messages go to `systemInstruction`, assistant role maps to `model`)
-  - `applyDefaultParams()` - sets per-prompt-type defaults (temperature, maxTokens, thinkingBudget) for: intent, evaluation, unclear, noresults, docnotfound, direct, faq, answer, summary, queryregeneration
+  - `applyDefaultParams()` - sets per-prompt-type defaults (temperature, maxTokens, thinkingBudget) for: intent, evaluation, unclear, noresults, docnotfound, direct, faq, answer, summary, searchsummary, queryregeneration
 - `GeminiEmbeddingClient` extends `AbstractEmbeddingClient` (from `fess` core), prefix
   `content_chunker.embedding.gemini.*`. Calls Gemini's `POST /models/{model}:batchEmbedContents`
   endpoint for `embedDocuments()`/`embedQuery()`, splitting inputs larger than 100 texts into
@@ -285,7 +285,7 @@ accordingly. `gemini-2.5-flash` is deprecated by Google and no longer selectable
 
 All prompt types default to `thinkingBudget=0`. The visible-output budgets are:
 `intent=512, evaluation=256, queryregeneration=256, docnotfound=512,
-unclear=512, noresults=512, direct=2048, faq=2048, summary=4096, answer=8192`.
+unclear=512, noresults=512, direct=2048, faq=2048, summary=4096, searchsummary=4096, answer=8192`.
 
 The per-step values are sized for non-English (e.g. Japanese) responses, where
 1 char ≈ 1–2 tokens. `intent` and `docnotfound` are 512 instead of 256 because

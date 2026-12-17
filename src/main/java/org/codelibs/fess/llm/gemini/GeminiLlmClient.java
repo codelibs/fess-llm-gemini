@@ -1016,6 +1016,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
             }
             break;
         case "summary":
+        case "searchsummary":
             if (request.getTemperature() == null) {
                 request.setTemperature(0.3);
             }
