@@ -3458,6 +3458,20 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
     }
 
     @Test
+    public void test_applyPromptTypeParams_searchsummaryBuildsTheSameRequestAsSummary() {
+        // "searchsummary" is the prompt type of Fess core's AI summary (POST /api/v2/search/summary).
+        for (final String model : new String[] { "gemini-2.5-flash", "gemini-3-flash-preview" }) {
+            client.setTestModel(model);
+            final LlmChatRequest summary = new LlmChatRequest().addUserMessage("Hello");
+            client.applyPromptTypeParams(summary, "summary");
+            final LlmChatRequest searchSummary = new LlmChatRequest().addUserMessage("Hello");
+            client.applyPromptTypeParams(searchSummary, "searchsummary");
+            assertEquals(Integer.valueOf(0), searchSummary.getThinkingBudget());
+            assertEquals(client.buildRequestBody(summary), client.buildRequestBody(searchSummary));
+        }
+    }
+
+    @Test
     public void test_applyDefaultParams_queryregeneration() {
         final LlmChatRequest request = new LlmChatRequest();
         client.testApplyDefaultParams(request, "queryregeneration");

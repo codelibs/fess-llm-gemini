@@ -86,9 +86,12 @@ Configure the following properties in `fess_config.properties`:
 | `rag.llm.gemini.concurrency.wait.timeout` | `30000` | Milliseconds a request waits for a concurrency slot before failing (read by the base `AbstractLlmClient`) |
 
 `<promptType>` is one of: `intent`, `evaluation`, `unclear`, `noresults`, `docnotfound`,
-`direct`, `faq`, `answer`, `summary`, `queryregeneration`. There is no prompt-type-less form of
-these keys — `rag.llm.gemini.temperature` (without a `<promptType>` segment) is read by nothing
-and is silently ignored.
+`direct`, `faq`, `answer`, `summary`, `searchsummary`, `queryregeneration`. There is no
+prompt-type-less form of these keys — `rag.llm.gemini.temperature` (without a `<promptType>`
+segment) is read by nothing and is silently ignored.
+
+The AI summary (`POST /api/v2/search/summary`) uses `rag.llm.gemini.searchsummary.*`; the chat's
+document summarization uses `summary.*`.
 
 `.context.max.chars` is the exception to that list: only the `answer`, `summary` and `faq` prompts
 assemble a retrieved-context block, so only the three rows spelled out above are read. A
@@ -270,7 +273,7 @@ headroom) are:
 | `evaluation`, `queryregeneration` | 256 |
 | `intent`, `unclear`, `noresults`, `docnotfound` | 512 |
 | `direct`, `faq` | 2048 |
-| `summary` | 4096 |
+| `summary`, `searchsummary` | 4096 |
 | `answer` | 8192 |
 
 They are sized for non-English (e.g. Japanese) responses, where 1 character ≈ 1–2 tokens.
