@@ -15,11 +15,11 @@
  */
 package org.codelibs.fess.llm.gemini;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.codelibs.fess.llm.LlmException;
 import org.codelibs.fess.llm.LlmStreamCallback;
 import org.codelibs.fess.unit.UnitFessTestCase;
 import org.junit.jupiter.api.Test;
@@ -73,8 +73,8 @@ public class GeminiLlmClientRetryTest extends UnitFessTestCase {
                 attempts.incrementAndGet();
                 throw new GeminiLlmClient.RetryableHttpException(500, "boom");
             }, cb);
-            fail("expected IOException after retries are exhausted");
-        } catch (final IOException expected) {
+            fail("expected LlmException after retries are exhausted");
+        } catch (final LlmException expected) {
             assertTrue("message should mention retryable error: " + expected.getMessage(), expected.getMessage().contains("retryable"));
         }
 
@@ -110,8 +110,8 @@ public class GeminiLlmClientRetryTest extends UnitFessTestCase {
                 attempts.incrementAndGet();
                 throw new GeminiLlmClient.RetryableHttpException(503, "unavailable");
             });
-            fail("expected IOException after retries are exhausted");
-        } catch (final IOException expected) {
+            fail("expected LlmException after retries are exhausted");
+        } catch (final LlmException expected) {
             // ok
         }
         assertEquals(2, attempts.get());

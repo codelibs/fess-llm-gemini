@@ -15,6 +15,8 @@
  */
 package org.codelibs.fess.llm.gemini;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,6 +44,7 @@ import org.codelibs.fess.llm.LlmUsage;
 import org.codelibs.fess.llm.gemini.GeminiLlmClient.StreamSummary;
 import org.codelibs.fess.unit.UnitFessTestCase;
 import org.junit.jupiter.api.Test;
+
 import org.junit.jupiter.api.TestInfo;
 
 import tools.jackson.databind.JsonNode;
@@ -3152,6 +3155,45 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
         assertFalse(GeminiLlmClient.isRetryableStatus(403));
         assertFalse(GeminiLlmClient.isRetryableStatus(404));
         assertFalse(GeminiLlmClient.isRetryableStatus(200));
+    }
+
+    @Test
+    public void test_chat_rateLimitAfterRetries_reportsRateLimit() throws IOException {
+        assertEquals(LlmException.ERROR_RATE_LIMIT, errorCodeOfExhaustedRetries(429, false));
+    }
+
+    @Test
+    public void test_streamChat_rateLimitAfterRetries_reportsRateLimit() throws IOException {
+        assertEquals(LlmException.ERROR_RATE_LIMIT, errorCodeOfExhaustedRetries(429, true));
+    }
+
+    @Test
+    public void test_chat_serverErrorAfterRetries_reportsServiceUnavailable() throws IOException {
+        assertEquals(LlmException.ERROR_SERVICE_UNAVAILABLE, errorCodeOfExhaustedRetries(500, false));
+    }
+
+    @Test
+    public void test_streamChat_serverErrorAfterRetries_reportsServiceUnavailable() throws IOException {
+        assertEquals(LlmException.ERROR_SERVICE_UNAVAILABLE, errorCodeOfExhaustedRetries(503, true));
+    }
+
+    private String errorCodeOfExhaustedRetries(final int status, final boolean stream) {
+        mockServer.enqueue(new MockResponse().setResponseCode(status));
+        mockServer.enqueue(new MockResponse().setResponseCode(status));
+        setupClientForMockServer();
+        client.setTestRetryBaseDelayMs(0);
+        client.setTestRetryMaxAttempts(2);
+        final LlmChatRequest request = new LlmChatRequest().addUserMessage("Hello");
+        final LlmException error = assertThrows(LlmException.class, () -> {
+            if (stream) {
+                client.streamChat(request, (chunk, done) -> fail("Should not receive chunks on error"));
+            } else {
+                client.chat(request);
+            }
+        });
+        assertEquals(2, mockServer.getRequestCount());
+        assertTrue(causeChainContains(error, String.valueOf(status)));
+        return error.getErrorCode();
     }
 
     // ========== Helper methods ==========

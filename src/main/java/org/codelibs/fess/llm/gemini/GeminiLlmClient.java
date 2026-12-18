@@ -1455,8 +1455,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * @param call the HTTP call body.
      * @param <T> the call result type.
      * @return the call result on success.
-     * @throws IOException if the call throws a non-retryable {@link IOException} or the retry
-     *             budget is exhausted.
+     * @throws IOException if the call throws a non-retryable {@link IOException}.
+     * @throws LlmException if the retry budget is exhausted ({@code rate_limit} for 429, else
+     *             {@code service_unavailable}).
      * @throws ParseException if the call throws {@link ParseException}.
      */
     <T> T executeWithRetry(final String operation, final HttpCall<T> call) throws IOException, ParseException {
@@ -1473,8 +1474,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * @param callback optional callback to notify on retry; may be {@code null}.
      * @param <T> the call result type.
      * @return the call result on success.
-     * @throws IOException if the call throws a non-retryable {@link IOException} or the retry
-     *             budget is exhausted.
+     * @throws IOException if the call throws a non-retryable {@link IOException}.
+     * @throws LlmException if the retry budget is exhausted ({@code rate_limit} for 429, else
+     *             {@code service_unavailable}).
      * @throws ParseException if the call throws {@link ParseException}.
      */
     <T> T executeWithRetry(final String operation, final HttpCall<T> call, final LlmStreamCallback callback)
@@ -1489,7 +1491,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
             } catch (final RetryableHttpException e) {
                 if (attempt == maxAttempts) {
                     logger.warn("[LLM:GEMINI] {} retry exhausted. attempts={}, lastStatus={}", operation, attempt, e.statusCode);
-                    throw new IOException("Gemini API retryable error: " + e.statusCode + " " + e.reason, e);
+                    // Not an IOException: the callers report that as connection_error, which hides a rate limit.
+                    throw new LlmException("Gemini API retryable error: " + e.statusCode + " " + e.reason,
+                            e.statusCode == 429 ? LlmException.ERROR_RATE_LIMIT : LlmException.ERROR_SERVICE_UNAVAILABLE, e);
                 }
                 sleepBackoff(operation, attempt, maxAttempts, baseDelay, e, callback);
             } catch (final IOException e) {
