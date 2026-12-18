@@ -80,7 +80,7 @@ Configure the following properties in `fess_config.properties`:
 | `rag.llm.gemini.thinking.level.enabled` | `auto` | Force whether `thinkingConfig.thinkingLevel` is sent instead of `thinkingConfig.thinkingBudget`. See [Extended Thinking](#extended-thinking). |
 | `rag.llm.gemini.thinking.minimal.enabled` | `auto` | Force whether `MINIMAL` is a valid `thinkingLevel` for the resolved model. See [Extended Thinking](#extended-thinking). |
 | `rag.llm.gemini.thinking.headroom.enabled` | `auto` | Force whether the extra thinking-token headroom is added to `maxOutputTokens`. See [Extended Thinking](#extended-thinking). |
-| `rag.llm.gemini.retry.max` | `10` | Maximum HTTP attempts per call (the initial attempt plus retries) when the response status is `429`, `500`, `503` or `504` |
+| `rag.llm.gemini.retry.max` | `10` | Maximum HTTP attempts per call (the initial attempt plus retries) when the response status is `429`, `500`, `503` or `504`. When they run out, the error is `rate_limit` for `429` and `service_unavailable` otherwise. With the default delay, 10 attempts wait about 17 minutes in total: lower it when an answer has to fail fast, as the AI summary does |
 | `rag.llm.gemini.retry.base.delay.ms` | `2000` | Base delay (ms) for exponential backoff between attempts |
 | `rag.llm.gemini.max.concurrent.requests` | `5` | Maximum concurrent in-flight requests to the API (read by the base `AbstractLlmClient`) |
 | `rag.llm.gemini.concurrency.wait.timeout` | `30000` | Milliseconds a request waits for a concurrency slot before failing (read by the base `AbstractLlmClient`) |
