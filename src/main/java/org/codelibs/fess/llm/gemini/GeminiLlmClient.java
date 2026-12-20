@@ -1427,6 +1427,25 @@ public class GeminiLlmClient extends AbstractLlmClient {
         return Long.parseLong(ComponentUtil.getFessConfig().getOrDefault(getConfigPrefix() + ".retry.base.delay.ms", "2000"));
     }
 
+    /** Default hard cap on a single retry wait, in line with the other LLM and embedding plugins. */
+    static final int DEFAULT_MAX_BACKOFF_MS = 60_000;
+
+    /**
+     * Returns the hard cap in milliseconds on any single retry wait. Configured via
+     * {@code rag.llm.gemini.retry.max.delay.ms} (default {@code 60000}). A non-positive or
+     * unparseable value falls back to the default, because a cap of {@code 0} would clamp every
+     * wait to nothing and silently disable backoff.
+     *
+     * <p>With the default {@code retry.max} of {@code 10} and base delay of {@code 2000}, the
+     * waits of one call are {@code 2 + 4 + 8 + 16 + 32 + 4 * 60 = 302} seconds at most (plus the
+     * jitter of the uncapped ones), instead of {@code 2 + 4 + ... + 512 = 1022} seconds.
+     *
+     * @return the per-wait cap in milliseconds (always {@code > 0}).
+     */
+    protected long getRetryMaxDelayMs() {
+        return getConfigInt("retry.max.delay.ms", DEFAULT_MAX_BACKOFF_MS);
+    }
+
     /**
      * Functional interface for the retryable HTTP call body executed by {@link #executeWithRetry}.
      *
@@ -1449,7 +1468,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * {@link ParseException}, and {@link LlmException} (RuntimeException, NOT caught here) are
      * all propagated immediately without retry. Backoff is exponential
      * ({@code base * 2^(attempt-1)}) with ±20% jitter. Sleep duration honors
-     * {@link #getRetryBaseDelayMs()} and the cap is {@link #getRetryMaxAttempts()}.
+     * {@link #getRetryBaseDelayMs()}, each single sleep is capped at
+     * {@link #getRetryMaxDelayMs()}, and the number of attempts is capped by
+     * {@link #getRetryMaxAttempts()}.
      *
      * @param operation the operation label used in log messages (e.g. {@code "chat"}).
      * @param call the HTTP call body.
@@ -1483,6 +1504,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
             throws IOException, ParseException {
         final int maxAttempts = Math.max(1, getRetryMaxAttempts());
         final long baseDelay = Math.max(0L, getRetryBaseDelayMs());
+        final long maxDelay = getRetryMaxDelayMs();
         IOException lastIo = null;
         ParseException lastParse = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1495,7 +1517,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
                     throw new LlmException("Gemini API retryable error: " + e.statusCode + " " + e.reason,
                             e.statusCode == 429 ? LlmException.ERROR_RATE_LIMIT : LlmException.ERROR_SERVICE_UNAVAILABLE, e);
                 }
-                sleepBackoff(operation, attempt, maxAttempts, baseDelay, e, callback);
+                sleepBackoff(operation, attempt, maxAttempts, baseDelay, maxDelay, e, callback);
             } catch (final IOException e) {
                 lastIo = e;
                 break;
@@ -1511,8 +1533,8 @@ public class GeminiLlmClient extends AbstractLlmClient {
     }
 
     /**
-     * Sleeps the computed backoff interval and notifies the supplied callback before
-     * the actual sleep. Restores interrupt status if interrupted. Exceptions thrown
+     * Sleeps the computed backoff interval, capped at {@code maxDelay}, and notifies the supplied
+     * callback before the actual sleep. Restores interrupt status if interrupted. Exceptions thrown
      * by the callback are swallowed (logged at DEBUG) so retry behavior is never
      * affected by callback bugs.
      *
@@ -1520,15 +1542,16 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * @param attempt 1-based current attempt index.
      * @param maxAttempts total attempts including the first.
      * @param baseDelay base delay in milliseconds (already clamped to {@code >= 0}).
+     * @param maxDelay per-sleep cap in milliseconds (always {@code > 0}).
      * @param cause the {@link RetryableHttpException} that triggered the retry.
      * @param callback optional callback to notify; may be {@code null}.
      * @throws IOException if the sleep is interrupted.
      */
-    private void sleepBackoff(final String operation, final int attempt, final int maxAttempts, final long baseDelay,
+    private void sleepBackoff(final String operation, final int attempt, final int maxAttempts, final long baseDelay, final long maxDelay,
             final RetryableHttpException cause, final LlmStreamCallback callback) throws IOException {
         final long jitter = (long) (baseDelay * 0.2 * ThreadLocalRandom.current().nextDouble(-1.0, 1.0)); // ±20%
         final long delay = (long) (baseDelay * Math.pow(2, attempt - 1)) + jitter;
-        final long sleepMs = Math.max(0, delay);
+        final long sleepMs = Math.min(maxDelay, Math.max(0L, delay));
         logger.info("[LLM:GEMINI] {} retrying. attempt={}/{}, status={}, sleepMs={}", operation, attempt, maxAttempts, cause.statusCode,
                 sleepMs);
         if (callback != null) {

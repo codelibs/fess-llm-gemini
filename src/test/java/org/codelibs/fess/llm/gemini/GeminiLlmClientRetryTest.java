@@ -116,4 +116,82 @@ public class GeminiLlmClientRetryTest extends UnitFessTestCase {
         }
         assertEquals(2, attempts.get());
     }
+
+    /**
+     * The exponential term {@code base * 2^(attempt-1)} grows without bound; each sleep must be
+     * clamped to {@code getRetryMaxDelayMs()} so a throttled endpoint cannot hold an interactive
+     * chat request for the whole doubling series. The sleep is observed through
+     * {@link LlmStreamCallback#onRetry}, which receives the exact interval about to be slept.
+     */
+    @Test
+    public void test_executeWithRetry_capsEveryBackoffAtMaxDelay() throws Exception {
+        // base=3000ms: the uncapped delays are about 3 s, 6 s and 12 s (+/-600ms jitter), always
+        // far above the 50ms cap, so the clamp is deterministic.
+        for (final int status : new int[] { 429, 503 }) {
+            final List<Long> sleeps = new ArrayList<>();
+            runUntilExhausted(status, 4, 3000L, 50L, sleeps);
+            assertEquals("status " + status, List.of(50L, 50L, 50L), sleeps);
+        }
+    }
+
+    /**
+     * The cap only lowers a sleep: a computed delay below it is left as computed, so the early
+     * retries still back off on the usual schedule.
+     */
+    @Test
+    public void test_executeWithRetry_capLargerThanDelayLeavesBackoffUnchanged() throws Exception {
+        final List<Long> sleeps = new ArrayList<>();
+        // base=100ms: attempt 1 sleeps 100ms +/-20ms, attempt 2 sleeps 200ms +/-20ms; both are
+        // well below the 5000ms cap.
+        runUntilExhausted(503, 3, 100L, 5000L, sleeps);
+        assertEquals(2, sleeps.size());
+        assertTrue("first sleep should stay near 100ms but was " + sleeps.get(0), sleeps.get(0) >= 80L && sleeps.get(0) <= 120L);
+        assertTrue("second sleep should stay near 200ms but was " + sleeps.get(1), sleeps.get(1) >= 180L && sleeps.get(1) <= 220L);
+    }
+
+    /**
+     * Runs a call that fails with the given retryable status on every attempt, collecting the
+     * sleep intervals reported to the retry callback until the budget is exhausted.
+     */
+    private void runUntilExhausted(final int status, final int maxAttempts, final long baseDelayMs, final long maxDelayMs,
+            final List<Long> sleeps) throws Exception {
+        final GeminiLlmClient client = new GeminiLlmClient() {
+            @Override
+            protected int getRetryMaxAttempts() {
+                return maxAttempts;
+            }
+
+            @Override
+            protected long getRetryBaseDelayMs() {
+                return baseDelayMs;
+            }
+
+            @Override
+            protected long getRetryMaxDelayMs() {
+                return maxDelayMs;
+            }
+        };
+        final LlmStreamCallback cb = new LlmStreamCallback() {
+            @Override
+            public void onChunk(final String chunk, final boolean done) {
+                // not used in this test
+            }
+
+            @Override
+            public void onRetry(final String op, final int attempt, final int max, final long sleepMs, final Throwable cause) {
+                sleeps.add(sleepMs);
+            }
+        };
+        final AtomicInteger attempts = new AtomicInteger(0);
+        try {
+            client.executeWithRetry("test", () -> {
+                attempts.incrementAndGet();
+                throw new GeminiLlmClient.RetryableHttpException(status, "retry me");
+            }, cb);
+            fail("expected LlmException after retries are exhausted");
+        } catch (final LlmException expected) {
+            assertEquals(status == 429 ? LlmException.ERROR_RATE_LIMIT : LlmException.ERROR_SERVICE_UNAVAILABLE, expected.getErrorCode());
+        }
+        assertEquals(maxAttempts, attempts.get());
+    }
 }
