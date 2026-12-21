@@ -3111,6 +3111,46 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
     }
 
     @Test
+    public void test_streamChat_capsEachRetryWaitAtMaxDelay() throws IOException {
+        // 429 then 503 then success. With a 1 s base the uncapped waits would be about 1 s and
+        // 2 s (+/-200ms jitter); the 20ms cap must bound both, as reported to onRetry.
+        mockServer.enqueue(new MockResponse().setResponseCode(429));
+        mockServer.enqueue(new MockResponse().setResponseCode(503));
+        mockServer.enqueue(new MockResponse().setBody("""
+                [
+                {"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP"}]}
+                ]
+                """).addHeader("Content-Type", "application/json"));
+        setupClientForMockServer();
+        client.setTestRetryBaseDelayMs(1000);
+        client.setTestRetryMaxAttempts(3);
+        client.setTestRetryMaxDelayMs(20);
+
+        final List<Long> sleeps = new ArrayList<>();
+        final List<String> chunks = new ArrayList<>();
+        client.streamChat(new LlmChatRequest().addUserMessage("Hello"), new LlmStreamCallback() {
+            @Override
+            public void onChunk(final String content, final boolean done) {
+                chunks.add(content);
+            }
+
+            @Override
+            public void onRetry(final String op, final int attempt, final int max, final long sleepMs, final Throwable cause) {
+                sleeps.add(sleepMs);
+            }
+
+            @Override
+            public void onError(final Throwable error) {
+                fail("Unexpected error: " + error.getMessage());
+            }
+        });
+
+        assertEquals(3, mockServer.getRequestCount());
+        assertEquals(List.of(20L, 20L), sleeps);
+        assertEquals("ok", chunks.get(0));
+    }
+
+    @Test
     public void test_chat_giveUpAfterMaxRetries() throws Exception {
         for (int i = 0; i < 3; i++) {
             mockServer.enqueue(new MockResponse().setResponseCode(503).setBody("{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\"}}"));
@@ -3688,6 +3728,7 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
         private int testMaxTokens = 4096;
         private long testRetryBaseDelayMs = 2000L;
         private int testRetryMaxAttempts = 3;
+        private Long testRetryMaxDelayMs = null;
         private String testProxyHost = "";
         private Integer testProxyPort = null;
         private String testProxyUsername = "";
@@ -3715,6 +3756,15 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
 
         public void setTestRetryMaxAttempts(final int n) {
             this.testRetryMaxAttempts = n;
+        }
+
+        public void setTestRetryMaxDelayMs(final long ms) {
+            this.testRetryMaxDelayMs = ms;
+        }
+
+        @Override
+        protected long getRetryMaxDelayMs() {
+            return testRetryMaxDelayMs != null ? testRetryMaxDelayMs : super.getRetryMaxDelayMs();
         }
 
         @Override

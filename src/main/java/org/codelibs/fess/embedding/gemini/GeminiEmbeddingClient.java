@@ -55,9 +55,9 @@ import tools.jackson.databind.ObjectMapper;
  * conventions rather than the sibling {@code OllamaEmbeddingClient}'s: only
  * {@code 429/500/503/504} are retried (no {@code 502}) and connect-level
  * {@link IOException}/{@link ParseException} are never retried. A single backoff
- * sleep is capped at {@link #MAX_BACKOFF_MS} (like {@code OllamaEmbeddingClient}, and
- * unlike {@code GeminiLlmClient}) so a persistently-throttled sub-batch cannot stall
- * the caller for minutes on one sleep.
+ * sleep is capped at the fixed {@link #MAX_BACKOFF_MS} (like {@code OllamaEmbeddingClient};
+ * {@code GeminiLlmClient} reads its cap from {@code rag.llm.gemini.retry.max.delay.ms}) so a
+ * persistently-throttled sub-batch cannot stall the caller for minutes on one sleep.
  *
  * <p>{@link #embedDocuments(List)} and {@link #embedQuery(List)} share the
  * same HTTP call machinery but pass Gemini's {@code taskType} request
@@ -792,8 +792,9 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
 
     /**
      * Sleeps the computed backoff interval. Restores interrupt status if interrupted.
-     * Unlike {@code GeminiLlmClient} (and this client's own earlier behavior), the per-sleep
-     * delay is capped at {@link #MAX_BACKOFF_MS} by {@link #computeBackoffMs(int, long)} so a
+     * Unlike this client's own earlier behavior, the per-sleep delay is capped at the fixed
+     * {@link #MAX_BACKOFF_MS} (the chat client {@code GeminiLlmClient} has a configurable
+     * {@code rag.llm.gemini.retry.max.delay.ms} instead) by {@link #computeBackoffMs(int, long)} so a
      * persistently-throttled sub-batch cannot stall the caller (e.g. {@code ChunkVectorJob}'s
      * sequential sub-batch fan-out) for many minutes on a single sleep; the worst-case aggregate
      * wait is therefore roughly {@link #getRetryMaxAttempts()} × {@link #MAX_BACKOFF_MS}.
