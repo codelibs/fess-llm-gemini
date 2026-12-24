@@ -40,6 +40,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.codelibs.core.lang.StringUtil;
 import org.codelibs.fess.Constants;
+import org.codelibs.fess.exception.FessSystemException;
 import org.codelibs.fess.gemini.GeminiApiUrl;
 import org.codelibs.fess.llm.AbstractLlmClient;
 import org.codelibs.fess.llm.LlmChatRequest;
@@ -1409,12 +1410,12 @@ public class GeminiLlmClient extends AbstractLlmClient {
 
     /**
      * Returns the maximum number of attempts (initial + retries) for a single HTTP call.
-     * Configured via {@code rag.llm.gemini.retry.max} (default {@code 10}).
+     * Configured via {@code rag.llm.gemini.retry.max} (default {@code 3}).
      *
      * @return the maximum number of attempts.
      */
     protected int getRetryMaxAttempts() {
-        return getConfigInt("retry.max", 10);
+        return getConfigInt("retry.max", 3);
     }
 
     /**
@@ -1436,9 +1437,9 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * unparseable value falls back to the default, because a cap of {@code 0} would clamp every
      * wait to nothing and silently disable backoff.
      *
-     * <p>With the default {@code retry.max} of {@code 10} and base delay of {@code 2000}, the
-     * waits of one call are {@code 2 + 4 + 8 + 16 + 32 + 4 * 60 = 302} seconds at most (plus the
-     * jitter of the uncapped ones), instead of {@code 2 + 4 + ... + 512 = 1022} seconds.
+     * <p>With the default {@code retry.max} of {@code 3} and base delay of {@code 2000}, the
+     * waits of one call are {@code 2 + 4 = 6} seconds plus jitter; the cap matters when
+     * {@code retry.max} or the base delay is raised.
      *
      * @return the per-wait cap in milliseconds (always {@code > 0}).
      */
@@ -1576,7 +1577,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
      * received status code is retryable (per {@link #isRetryableStatus(int)}). Caught by
      * {@link #executeWithRetry(String, HttpCall)}; never escapes the client.
      */
-    static final class RetryableHttpException extends RuntimeException {
+    static final class RetryableHttpException extends FessSystemException {
         private static final long serialVersionUID = 1L;
         /** The HTTP status code that triggered the retry. */
         final int statusCode;

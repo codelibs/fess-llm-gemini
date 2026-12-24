@@ -190,7 +190,7 @@ Gemini API's, so `buildRequestBody`, the thinking logic and the stream parser ar
 
 Retries: HTTP `429`, `500`, `503`, `504` are retried, up to
 `rag.llm.gemini.retry.max` *attempts* in total per call — the initial attempt
-plus retries, not that many retries on top of it (default `10`, see
+plus retries, not that many retries on top of it (default `3`, see
 `getRetryMaxAttempts` / `executeWithRetry`) — with exponential backoff
 starting at `rag.llm.gemini.retry.base.delay.ms` (default `2000`) and ±20%
 jitter. Each single wait is then capped at `rag.llm.gemini.retry.max.delay.ms`
@@ -199,13 +199,11 @@ see `getRetryMaxDelayMs`). `GeminiLlmClient` does not read `Retry-After`, so the
 bounds the backoff only. Streaming retries only the initial connect — once the
 response body starts flowing, partial-stream errors propagate immediately.
 
-**Worst-case retry budget:** at default settings (10 attempts, 2 s base, 60 s cap)
-the sum of waits is `2 + 4 + 8 + 16 + 32 + 4 × 60 = 302 s ≈ 5 min` across the 9
-retries before the 10th attempt (the 6th wait, `64 s`, is the first one clamped);
-without the cap it was `2 + 4 + 8 + … + 512 = 1022 s ≈ 17 min`. These are waits only;
-each attempt also takes up to `rag.llm.gemini.timeout`. The cap bounds one model call, and
-a RAG chat makes several in sequence (intent, evaluation, answer). Tune
-`retry.max` (or `retry.max.delay.ms`) down for tighter latency bounds.
+**Worst-case retry budget:** at default settings (3 attempts, 2 s base) the sum of waits is
+`2 + 4 = 6 s` (plus jitter) across the 2 retries. The 60 s cap matters only when `retry.max` or
+`retry.base.delay.ms` is raised: with 10 attempts the waits add up to `302 s`. These are waits
+only; each attempt also takes up to `rag.llm.gemini.timeout`. The cap bounds one model call, and
+a RAG chat makes several in sequence (intent, evaluation, answer).
 
 ### Model-aware thinking
 
