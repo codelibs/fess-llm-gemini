@@ -253,6 +253,52 @@ public class GeminiEmbeddingClientTest extends UnitFessTestCase {
     }
 
     @Test
+    public void test_embedDocuments_invalidApiKey400IsRetryable() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(400)
+                .setHeader("Content-Type", "application/json")
+                .setBody(errorBody("API key not valid. Please pass a valid API key.",
+                        "[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\","
+                                + "\"domain\":\"googleapis.com\"}]")));
+        setupClient();
+        client.setTestDimension(3);
+        client.setTestRetryMax(5);
+        client.setTestRetryBaseDelayMs(0L);
+
+        try {
+            client.embedDocuments(List.of("chunk"));
+            fail("expected RetryableEmbeddingException");
+        } catch (final RetryableEmbeddingException e) {
+            assertTrue(e.getMessage().contains("API_KEY_INVALID"), e.getMessage());
+        }
+        assertEquals("a rejected key is not retried", 1, server.getRequestCount());
+    }
+
+    @Test
+    public void test_embedDocuments_other400BodiesAreDocumentFailures() throws Exception {
+        setupClient();
+        client.setTestDimension(3);
+
+        final String[] bodies = { "", "<html>Bad Request</html>", errorBody("Request payload size exceeds the limit.", "[]"),
+                errorBody("Invalid value.", "[{\"reason\":\"SOMETHING_ELSE\"}]"),
+                // The reason counts, not a mention of it, which may be text echoed from the request.
+                errorBody("Invalid value: API_KEY_INVALID", "[]") };
+        for (final String body : bodies) {
+            server.enqueue(new MockResponse().setResponseCode(400).setBody(body));
+            try {
+                client.embedDocuments(List.of("chunk"));
+                fail("expected EmbeddingException for " + body);
+            } catch (final EmbeddingException e) {
+                assertFalse("must stay a document failure: " + body, e instanceof RetryableEmbeddingException);
+            }
+        }
+        assertEquals(bodies.length, server.getRequestCount());
+    }
+
+    private static String errorBody(final String message, final String details) {
+        return "{\"error\":{\"code\":400,\"message\":\"" + message + "\",\"status\":\"INVALID_ARGUMENT\",\"details\":" + details + "}}";
+    }
+
+    @Test
     public void test_embedDocuments_retriesOn502() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(502));
         server.enqueue(

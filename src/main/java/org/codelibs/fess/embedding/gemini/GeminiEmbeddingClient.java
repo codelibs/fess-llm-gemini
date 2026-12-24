@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.entity.StringEntity;
@@ -110,6 +111,9 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
 
     /** The operation label of a query embedding, which searches and chats wait for. */
     private static final String QUERY_OPERATION = "embedQuery";
+
+    /** The {@code ErrorInfo} reason of the {@code 400} that answers an API key Gemini does not accept. */
+    private static final String INVALID_API_KEY_REASON = "API_KEY_INVALID";
 
     /**
      * Model-name prefix of the legacy Gemini/PaLM embedding line ({@code embedding-001},
@@ -354,7 +358,8 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
      * @param taskType the Gemini {@code taskType} value to send, or blank to omit the field
      * @return the parsed vectors, one per input text, in the same order
      * @throws RetryableEmbeddingException if the provider could not be reached, kept failing with a retryable status,
-     *         or failed in a way that says nothing about the texts (see {@link #isProviderFailure(int)})
+     *         or failed in a way that says nothing about the texts (see {@link #isProviderFailure(int)} and
+     *         {@link #isInvalidApiKey(HttpEntity)})
      * @throws EmbeddingException if the provider call otherwise fails or returns an unusable response
      */
     private List<float[]> callEmbedApiBatch(final String operation, final List<String> texts, final String taskType) {
@@ -385,6 +390,9 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
                         final String message = "Gemini API error: " + statusCode + " " + response.getReasonPhrase();
                         if (isProviderFailure(statusCode)) {
                             throw new RetryableEmbeddingException(message);
+                        }
+                        if (statusCode == 400 && isInvalidApiKey(response.getEntity())) {
+                            throw new RetryableEmbeddingException(message + " (" + INVALID_API_KEY_REASON + ")");
                         }
                         throw new EmbeddingException(message);
                     }
@@ -776,15 +784,41 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
 
     /**
      * Whether a status that is not retried lies with the provider or its configuration rather than
-     * with the texts: a rejected key ({@code 401}), no access to the model ({@code 403}), an unknown
-     * model or path ({@code 404}), or a gateway failure ({@code 502}, on a query embedding). The same
-     * texts can be embedded later, so it is not a document failure.
+     * with the texts: an unauthenticated caller ({@code 401}), no access to the model ({@code 403}), an
+     * unknown model or path ({@code 404}), or a gateway failure ({@code 502}, on a query embedding). The
+     * same texts can be embedded later, so it is not a document failure. An API key that Gemini does not
+     * accept is answered with {@code 400}, which {@link #isInvalidApiKey(HttpEntity)} tells apart.
      *
      * @param statusCode the HTTP status code.
      * @return {@code true} when the documents must be left pending.
      */
     private static boolean isProviderFailure(final int statusCode) {
         return statusCode == 401 || statusCode == 403 || statusCode == 404 || statusCode == 502;
+    }
+
+    /**
+     * Whether the body of a {@code 400} says that the API key, not the request, was rejected: Gemini
+     * answers an API key it does not accept with {@code 400 INVALID_ARGUMENT} and an {@code ErrorInfo}
+     * detail whose {@code reason} is {@code API_KEY_INVALID}. Only that field counts; any other
+     * {@code 400}, and a body that cannot be read, is about the request.
+     *
+     * @param entity the error response body, may be {@code null}.
+     * @return {@code true} when the key was rejected.
+     */
+    private static boolean isInvalidApiKey(final HttpEntity entity) {
+        if (entity == null) {
+            return false;
+        }
+        try {
+            for (final JsonNode detail : objectMapper.readTree(EntityUtils.toString(entity)).path("error").path("details")) {
+                if (INVALID_API_KEY_REASON.equals(detail.path("reason").asString(""))) {
+                    return true;
+                }
+            }
+        } catch (final IOException | ParseException | JacksonException e) {
+            // no evidence about the key: the 400 stays a failure of the request
+        }
+        return false;
     }
 
     /**
