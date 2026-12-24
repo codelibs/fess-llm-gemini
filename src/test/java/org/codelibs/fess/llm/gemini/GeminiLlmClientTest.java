@@ -3377,6 +3377,52 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
         return false;
     }
 
+    @Test
+    public void test_chat_readTimeoutIsReportedAsTimeout() {
+        mockServer.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
+        setupClientWithShortTimeout();
+        try {
+            client.chat(new LlmChatRequest().addUserMessage("Hello"));
+            fail("expected LlmException");
+        } catch (final LlmException e) {
+            assertEquals(LlmException.ERROR_TIMEOUT, e.getErrorCode());
+        }
+    }
+
+    @Test
+    public void test_streamChat_readTimeoutMidStreamIsReportedAsTimeout() {
+        // the headers arrive, the body does not within the response timeout
+        mockServer.enqueue(new MockResponse().addHeader("Content-Type", "text/event-stream")
+                .setBody("data: [DONE]\n\n")
+                .setBodyDelay(3, java.util.concurrent.TimeUnit.SECONDS));
+        setupClientWithShortTimeout();
+        final List<Throwable> errors = new ArrayList<>();
+        try {
+            client.streamChat(new LlmChatRequest().addUserMessage("Hello"), new LlmStreamCallback() {
+                @Override
+                public void onChunk(final String content, final boolean done) {
+                    // swallow
+                }
+
+                @Override
+                public void onError(final Throwable t) {
+                    errors.add(t);
+                }
+            });
+            fail("expected LlmException");
+        } catch (final LlmException e) {
+            assertEquals(LlmException.ERROR_TIMEOUT, e.getErrorCode());
+        }
+        assertEquals(1, errors.size());
+    }
+
+    private void setupClientWithShortTimeout() {
+        setupClientForMockServer();
+        client.destroy();
+        client.setTestTimeout(500);
+        client.init();
+    }
+
     private void setupClientForMockServer() {
         final String baseUrl = mockServer.url("").toString();
         // Remove trailing slash

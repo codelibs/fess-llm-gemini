@@ -18,6 +18,7 @@ package org.codelibs.fess.llm.gemini;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,6 +30,7 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
@@ -353,7 +355,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
             throw new LlmException("Gemini API retryable exhausted", LlmException.ERROR_CONNECTION, e);
         } catch (final Exception e) {
             logger.warn("[LLM:GEMINI] Failed to call Gemini API. url={}, error={}", maskApiKeyInUrl(url), e.getMessage(), e);
-            throw new LlmException("Failed to call Gemini API", LlmException.ERROR_CONNECTION, e);
+            throw new LlmException("Failed to call Gemini API", transportErrorCode(e), e);
         }
     }
 
@@ -660,12 +662,12 @@ public class GeminiLlmClient extends AbstractLlmClient {
             throw e;
         } catch (final IOException e) {
             logger.warn("[LLM:GEMINI] Failed to stream from Gemini API. url={}, error={}", maskApiKeyInUrl(url), e.getMessage(), e);
-            final LlmException llmException = new LlmException("Failed to stream from Gemini API", LlmException.ERROR_CONNECTION, e);
+            final LlmException llmException = new LlmException("Failed to stream from Gemini API", transportErrorCode(e), e);
             callback.onError(llmException);
             throw llmException;
         } catch (final ParseException e) {
             logger.warn("[LLM:GEMINI] Failed to stream from Gemini API. url={}, error={}", maskApiKeyInUrl(url), e.getMessage(), e);
-            final LlmException llmException = new LlmException("Failed to stream from Gemini API", LlmException.ERROR_CONNECTION, e);
+            final LlmException llmException = new LlmException("Failed to stream from Gemini API", transportErrorCode(e), e);
             callback.onError(llmException);
             throw llmException;
         }
@@ -1641,4 +1643,23 @@ public class GeminiLlmClient extends AbstractLlmClient {
         return statusCode == 429 || statusCode == 500 || statusCode == 503 || statusCode == 504;
     }
 
+    /**
+     * Returns the error code of a call that failed in transport: {@code timeout} when the failure, or one of
+     * its causes, is a timeout, {@code connection_error} otherwise (DNS, TCP, TLS, dropped connection).
+     *
+     * @param e the failure.
+     * @return the {@link LlmException} error code.
+     */
+    static String transportErrorCode(final Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            // SocketTimeoutException is an InterruptedIOException; HttpClient's connect timeout is listed for clarity
+            if (t instanceof InterruptedIOException || t instanceof ConnectTimeoutException) {
+                return LlmException.ERROR_TIMEOUT;
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return LlmException.ERROR_CONNECTION;
+    }
 }
