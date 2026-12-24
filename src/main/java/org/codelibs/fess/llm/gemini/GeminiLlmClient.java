@@ -439,157 +439,165 @@ public class GeminiLlmClient extends AbstractLlmClient {
                         boolean streamDone = false;
 
                         String line;
-                        while ((line = reader.readLine()) != null && !streamDone) {
-                            if (StringUtil.isBlank(line)) {
-                                continue;
-                            }
-                            // SSE comment line, e.g. ": keepalive"
-                            if (line.charAt(0) == ':') {
-                                continue;
-                            }
-                            // SSE terminator sometimes used by proxies / older deployments
-                            final String trimmed = line.trim();
-                            if ("data: [DONE]".equals(trimmed) || "[DONE]".equals(trimmed)) {
-                                streamDone = true;
-                                continue;
-                            }
-
-                            for (int ci = 0; ci < line.length() && !streamDone; ci++) {
-                                final char c = line.charAt(ci);
-
-                                if (braceDepth == 0) {
-                                    // Outside JSON object - skip array-level delimiters
-                                    if (c == '{') {
-                                        braceDepth = 1;
-                                        jsonBuffer.setLength(0);
-                                        jsonBuffer.append(c);
-                                    }
+                        try {
+                            while ((line = reader.readLine()) != null && !streamDone) {
+                                if (StringUtil.isBlank(line)) {
+                                    continue;
+                                }
+                                // SSE comment line, e.g. ": keepalive"
+                                if (line.charAt(0) == ':') {
+                                    continue;
+                                }
+                                // SSE terminator sometimes used by proxies / older deployments
+                                final String trimmed = line.trim();
+                                if ("data: [DONE]".equals(trimmed) || "[DONE]".equals(trimmed)) {
+                                    streamDone = true;
                                     continue;
                                 }
 
-                                // Inside JSON object
-                                jsonBuffer.append(c);
+                                for (int ci = 0; ci < line.length() && !streamDone; ci++) {
+                                    final char c = line.charAt(ci);
 
-                                if (inString) {
-                                    if (c == '\\') {
-                                        // Escape sequence - append next char(s) and skip
-                                        ci++;
-                                        if (ci < line.length()) {
-                                            final char escaped = line.charAt(ci);
-                                            jsonBuffer.append(escaped);
-                                            if (escaped == 'u') {
-                                                // Unicode escape sequence - skip 4 hex digits
-                                                final int end = Math.min(ci + 4, line.length() - 1);
-                                                for (int ui = ci + 1; ui <= end; ui++) {
-                                                    jsonBuffer.append(line.charAt(ui));
-                                                }
-                                                ci = end;
-                                            }
-                                        }
-                                    } else if (c == '"') {
-                                        inString = false;
-                                    }
-                                } else {
-                                    if (c == '"') {
-                                        inString = true;
-                                    } else if (c == '{') {
-                                        braceDepth++;
-                                    } else if (c == '}') {
-                                        braceDepth--;
-                                        if (braceDepth == 0) {
-                                            // Complete JSON object accumulated
-                                            final String jsonStr = jsonBuffer.toString();
+                                    if (braceDepth == 0) {
+                                        // Outside JSON object - skip array-level delimiters
+                                        if (c == '{') {
+                                            braceDepth = 1;
                                             jsonBuffer.setLength(0);
+                                            jsonBuffer.append(c);
+                                        }
+                                        continue;
+                                    }
 
-                                            try {
-                                                final JsonNode jsonNode = objectMapper.readTree(jsonStr);
-                                                objectCount++;
-                                                if (logger.isDebugEnabled()) {
-                                                    logger.debug("[LLM:GEMINI] streamObject#{} json={}", objectCount, jsonStr);
-                                                }
-                                                if (jsonNode.has("responseId") && !jsonNode.get("responseId").isNull()) {
-                                                    lastResponseId = jsonNode.get("responseId").asText();
-                                                }
-                                                if (jsonNode.hasNonNull("modelVersion")) {
-                                                    lastModelVersion = jsonNode.get("modelVersion").asText();
-                                                }
-                                                if (jsonNode.has("promptFeedback")) {
-                                                    final JsonNode pf = jsonNode.get("promptFeedback");
-                                                    if (pf.has("blockReason") && !pf.get("blockReason").isNull()) {
-                                                        lastBlockReason = pf.get("blockReason").asText();
-                                                    }
-                                                }
-                                                if (jsonNode.has("usageMetadata")) {
-                                                    final JsonNode usage = jsonNode.get("usageMetadata");
-                                                    if (usage.has("promptTokenCount")) {
-                                                        promptTokenCount = usage.get("promptTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("cachedContentTokenCount")) {
-                                                        cachedContentTokenCount = usage.get("cachedContentTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("candidatesTokenCount")) {
-                                                        candidatesTokenCount = usage.get("candidatesTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("thoughtsTokenCount")) {
-                                                        thoughtsTokenCount = usage.get("thoughtsTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("totalTokenCount")) {
-                                                        totalTokenCount = usage.get("totalTokenCount").asInt();
-                                                    }
-                                                }
+                                    // Inside JSON object
+                                    jsonBuffer.append(c);
 
-                                                boolean done = false;
-                                                if (jsonNode.has("candidates") && jsonNode.get("candidates").isArray()
-                                                        && jsonNode.get("candidates").size() > 0) {
-                                                    final JsonNode firstCandidate = jsonNode.get("candidates").get(0);
-                                                    final String safetyDetail = stringifySafetyRatings(firstCandidate);
-                                                    if (safetyDetail != null) {
-                                                        lastSafetyRatings = safetyDetail;
+                                    if (inString) {
+                                        if (c == '\\') {
+                                            // Escape sequence - append next char(s) and skip
+                                            ci++;
+                                            if (ci < line.length()) {
+                                                final char escaped = line.charAt(ci);
+                                                jsonBuffer.append(escaped);
+                                                if (escaped == 'u') {
+                                                    // Unicode escape sequence - skip 4 hex digits
+                                                    final int end = Math.min(ci + 4, line.length() - 1);
+                                                    for (int ui = ci + 1; ui <= end; ui++) {
+                                                        jsonBuffer.append(line.charAt(ui));
                                                     }
-                                                    final String reason = extractFinishReason(firstCandidate);
-                                                    if (reason != null) {
-                                                        lastFinishReason = reason;
-                                                        done = true;
+                                                    ci = end;
+                                                }
+                                            }
+                                        } else if (c == '"') {
+                                            inString = false;
+                                        }
+                                    } else {
+                                        if (c == '"') {
+                                            inString = true;
+                                        } else if (c == '{') {
+                                            braceDepth++;
+                                        } else if (c == '}') {
+                                            braceDepth--;
+                                            if (braceDepth == 0) {
+                                                // Complete JSON object accumulated
+                                                final String jsonStr = jsonBuffer.toString();
+                                                jsonBuffer.setLength(0);
+
+                                                try {
+                                                    final JsonNode jsonNode = objectMapper.readTree(jsonStr);
+                                                    objectCount++;
+                                                    if (logger.isDebugEnabled()) {
+                                                        logger.debug("[LLM:GEMINI] streamObject#{} json={}", objectCount, jsonStr);
+                                                    }
+                                                    if (jsonNode.has("responseId") && !jsonNode.get("responseId").isNull()) {
+                                                        lastResponseId = jsonNode.get("responseId").asText();
+                                                    }
+                                                    if (jsonNode.hasNonNull("modelVersion")) {
+                                                        lastModelVersion = jsonNode.get("modelVersion").asText();
+                                                    }
+                                                    if (jsonNode.has("promptFeedback")) {
+                                                        final JsonNode pf = jsonNode.get("promptFeedback");
+                                                        if (pf.has("blockReason") && !pf.get("blockReason").isNull()) {
+                                                            lastBlockReason = pf.get("blockReason").asText();
+                                                        }
+                                                    }
+                                                    if (jsonNode.has("usageMetadata")) {
+                                                        final JsonNode usage = jsonNode.get("usageMetadata");
+                                                        if (usage.has("promptTokenCount")) {
+                                                            promptTokenCount = usage.get("promptTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("cachedContentTokenCount")) {
+                                                            cachedContentTokenCount = usage.get("cachedContentTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("candidatesTokenCount")) {
+                                                            candidatesTokenCount = usage.get("candidatesTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("thoughtsTokenCount")) {
+                                                            thoughtsTokenCount = usage.get("thoughtsTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("totalTokenCount")) {
+                                                            totalTokenCount = usage.get("totalTokenCount").asInt();
+                                                        }
                                                     }
 
-                                                    if (firstCandidate.has("content") && firstCandidate.get("content").has("parts")) {
-                                                        final JsonNode parts = firstCandidate.get("content").get("parts");
-                                                        boolean textSent = false;
-                                                        if (parts.isArray()) {
-                                                            for (int pi = 0; pi < parts.size(); pi++) {
-                                                                final JsonNode part = parts.get(pi);
-                                                                // Skip thinking parts
-                                                                if (part.has("thought") && part.get("thought").asBoolean(false)) {
-                                                                    continue;
-                                                                }
-                                                                if (part.has("text")) {
-                                                                    callback.onChunk(part.get("text").asText(), done);
-                                                                    if (chunkCount == 0) {
-                                                                        firstChunkTime = System.currentTimeMillis() - startTime;
+                                                    boolean done = false;
+                                                    if (jsonNode.has("candidates") && jsonNode.get("candidates").isArray()
+                                                            && jsonNode.get("candidates").size() > 0) {
+                                                        final JsonNode firstCandidate = jsonNode.get("candidates").get(0);
+                                                        final String safetyDetail = stringifySafetyRatings(firstCandidate);
+                                                        if (safetyDetail != null) {
+                                                            lastSafetyRatings = safetyDetail;
+                                                        }
+                                                        final String reason = extractFinishReason(firstCandidate);
+                                                        if (reason != null) {
+                                                            lastFinishReason = reason;
+                                                            done = true;
+                                                        }
+
+                                                        if (firstCandidate.has("content") && firstCandidate.get("content").has("parts")) {
+                                                            final JsonNode parts = firstCandidate.get("content").get("parts");
+                                                            boolean textSent = false;
+                                                            if (parts.isArray()) {
+                                                                for (int pi = 0; pi < parts.size(); pi++) {
+                                                                    final JsonNode part = parts.get(pi);
+                                                                    // Skip thinking parts
+                                                                    if (part.has("thought") && part.get("thought").asBoolean(false)) {
+                                                                        continue;
                                                                     }
-                                                                    chunkCount++;
-                                                                    textSent = true;
+                                                                    if (part.has("text")) {
+                                                                        callback.onChunk(part.get("text").asText(), done);
+                                                                        if (chunkCount == 0) {
+                                                                            firstChunkTime = System.currentTimeMillis() - startTime;
+                                                                        }
+                                                                        chunkCount++;
+                                                                        textSent = true;
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        if (done && !textSent) {
+                                                            if (done && !textSent) {
+                                                                callback.onChunk("", true);
+                                                            }
+                                                        } else if (done) {
                                                             callback.onChunk("", true);
                                                         }
-                                                    } else if (done) {
-                                                        callback.onChunk("", true);
-                                                    }
 
-                                                    if (done) {
-                                                        streamDone = true;
+                                                        if (done) {
+                                                            streamDone = true;
+                                                        }
                                                     }
+                                                } catch (final JacksonException e) {
+                                                    logger.warn("[LLM:GEMINI] Failed to parse streaming response. json={}", jsonStr, e);
                                                 }
-                                            } catch (final JacksonException e) {
-                                                logger.warn("[LLM:GEMINI] Failed to parse streaming response. json={}", jsonStr, e);
                                             }
                                         }
                                     }
                                 }
                             }
+                        } catch (final IOException | RuntimeException e) {
+                            // Closing the reader would otherwise read the rest of the answer to its end (HttpCore
+                            // drains an unfinished entity to reuse the connection), so Gemini would keep generating
+                            // an answer nobody reads.
+                            httpRequest.cancel();
+                            throw e;
                         }
                     }
 
