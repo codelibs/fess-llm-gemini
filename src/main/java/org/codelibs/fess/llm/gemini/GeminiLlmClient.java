@@ -431,12 +431,13 @@ public class GeminiLlmClient extends AbstractLlmClient {
                     Integer thoughtsTokenCount = null;
                     Integer totalTokenCount = null;
                     String lastModelVersion = null;
+                    // Set by a finishReason or [DONE]; some compatible servers send only one of them.
+                    boolean streamDone = false;
                     try (BufferedReader reader =
                             new BufferedReader(new InputStreamReader(response.getEntity().getContent(), StandardCharsets.UTF_8))) {
                         final StringBuilder jsonBuffer = new StringBuilder();
                         int braceDepth = 0;
                         boolean inString = false;
-                        boolean streamDone = false;
 
                         String line;
                         try {
@@ -507,6 +508,21 @@ public class GeminiLlmClient extends AbstractLlmClient {
                                                     objectCount++;
                                                     if (logger.isDebugEnabled()) {
                                                         logger.debug("[LLM:GEMINI] streamObject#{} json={}", objectCount, jsonStr);
+                                                    }
+                                                    // A failure after HTTP 200 can only be reported inside the stream.
+                                                    if (jsonNode.hasNonNull("error")) {
+                                                        final JsonNode error = jsonNode.get("error");
+                                                        // code is the HTTP status the failure stands for.
+                                                        final int code = error.path("code").asInt(0);
+                                                        logger.warn(
+                                                                "[LLM:GEMINI] Stream error event. responseId={}, code={}, status={}, message={}",
+                                                                lastResponseId, code, error.path("status").asText(""),
+                                                                truncateForLog(error.path("message").asText("")));
+                                                        // As when retries run out, a server error means the service is unavailable.
+                                                        throw new LlmException("Gemini API stream error: " + code,
+                                                                code != 429 && isRetryableStatus(code)
+                                                                        ? LlmException.ERROR_SERVICE_UNAVAILABLE
+                                                                        : resolveErrorCode(code));
                                                     }
                                                     if (jsonNode.has("responseId") && !jsonNode.get("responseId").isNull()) {
                                                         lastResponseId = jsonNode.get("responseId").asText();
@@ -599,6 +615,15 @@ public class GeminiLlmClient extends AbstractLlmClient {
                             httpRequest.cancel();
                             throw e;
                         }
+                    }
+
+                    // A blocked prompt has no candidate to carry a finishReason, so blockReason completes the reply too.
+                    if (!streamDone && lastBlockReason == null) {
+                        logger.warn(
+                                "[LLM:GEMINI] Stream ended without finishReason or [DONE]. responseId={}, chunkCount={}, objectCount={}",
+                                lastResponseId, chunkCount, objectCount);
+                        throw new LlmException("Gemini API stream ended without finishReason or [DONE]",
+                                LlmException.ERROR_INVALID_RESPONSE);
                     }
 
                     final long elapsed = System.currentTimeMillis() - startTime;
