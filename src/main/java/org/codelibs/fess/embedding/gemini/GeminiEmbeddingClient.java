@@ -784,7 +784,7 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
 
     /**
      * Whether a status that is not retried lies with the provider or its configuration rather than
-     * with the texts: an unauthenticated caller ({@code 401}), no access to the model ({@code 403}), an
+     * with the texts: an unauthenticated caller ({@code 401}), a depleted prepaid balance ({@code 402}), no access to the model ({@code 403}), an
      * unknown model or path ({@code 404}), or a gateway failure ({@code 502}, on a query embedding). The
      * same texts can be embedded later, so it is not a document failure. An API key that Gemini does not
      * accept is answered with {@code 400}, which {@link #isInvalidApiKey(HttpEntity)} tells apart.
@@ -793,14 +793,14 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
      * @return {@code true} when the documents must be left pending.
      */
     private static boolean isProviderFailure(final int statusCode) {
-        return statusCode == 401 || statusCode == 403 || statusCode == 404 || statusCode == 502;
+        return statusCode == 401 || statusCode == 402 || statusCode == 403 || statusCode == 404 || statusCode == 502;
     }
 
     /**
      * Whether the body of a {@code 400} says that the API key, not the request, was rejected: Gemini
      * answers an API key it does not accept with {@code 400 INVALID_ARGUMENT} and an {@code ErrorInfo}
      * detail whose {@code reason} is {@code API_KEY_INVALID}. Only that field counts; any other
-     * {@code 400}, and a body that cannot be read, is about the request.
+     * {@code 400}, and a body that cannot be read, is treated as a failure of the request.
      *
      * @param entity the error response body, may be {@code null}.
      * @return {@code true} when the key was rejected.

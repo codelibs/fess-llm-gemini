@@ -240,7 +240,7 @@ public class GeminiEmbeddingClientTest extends UnitFessTestCase {
         setupClient();
         client.setTestDimension(3);
 
-        for (final int status : new int[] { 401, 403, 404 }) {
+        for (final int status : new int[] { 401, 402, 403, 404 }) {
             server.enqueue(new MockResponse().setResponseCode(status));
             try {
                 client.embedDocuments(List.of("chunk"));
@@ -249,7 +249,7 @@ public class GeminiEmbeddingClientTest extends UnitFessTestCase {
                 assertTrue(e.getMessage().contains(String.valueOf(status)), e.getMessage());
             }
         }
-        assertEquals("a rejection is not retried", 3, server.getRequestCount());
+        assertEquals("a rejection is not retried", 4, server.getRequestCount());
     }
 
     @Test
