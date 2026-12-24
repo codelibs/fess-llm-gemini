@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hc.core5.http.NoHttpResponseException;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -31,6 +32,7 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.config.Property;
 import org.codelibs.fess.embedding.EmbeddingException;
+import org.codelibs.fess.embedding.RetryableEmbeddingException;
 import org.codelibs.fess.gemini.GeminiApiUrl;
 import org.codelibs.fess.unit.UnitFessTestCase;
 import org.codelibs.fess.util.ComponentUtil;
@@ -41,6 +43,7 @@ import org.junit.jupiter.api.TestInfo;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 
 public class GeminiEmbeddingClientTest extends UnitFessTestCase {
 
@@ -212,9 +215,89 @@ public class GeminiEmbeddingClientTest extends UnitFessTestCase {
             client.embedDocuments(List.of("chunk"));
             fail("expected EmbeddingException");
         } catch (final EmbeddingException e) {
-            // expected
+            assertFalse("a rejected input stays a document failure", e instanceof RetryableEmbeddingException);
         }
         assertEquals("400 must not be retried", 1, server.getRequestCount());
+    }
+
+    @Test
+    public void test_embedDocuments_connectionClosedWithoutResponseIsRetryable() throws Exception {
+        server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
+        setupClient();
+        client.setTestDimension(3);
+
+        try {
+            client.embedDocuments(List.of("chunk"));
+            fail("expected RetryableEmbeddingException");
+        } catch (final RetryableEmbeddingException e) {
+            assertTrue(e.getCause() instanceof NoHttpResponseException, "unexpected cause: " + e.getCause());
+        }
+        assertEquals("an I/O failure is not retried", 1, server.getRequestCount());
+    }
+
+    @Test
+    public void test_embedDocuments_rejectedCallerOrModelIsRetryable() throws Exception {
+        setupClient();
+        client.setTestDimension(3);
+
+        for (final int status : new int[] { 401, 403, 404 }) {
+            server.enqueue(new MockResponse().setResponseCode(status));
+            try {
+                client.embedDocuments(List.of("chunk"));
+                fail("expected RetryableEmbeddingException on " + status);
+            } catch (final RetryableEmbeddingException e) {
+                assertTrue(e.getMessage().contains(String.valueOf(status)), e.getMessage());
+            }
+        }
+        assertEquals("a rejection is not retried", 3, server.getRequestCount());
+    }
+
+    @Test
+    public void test_embedDocuments_retriesOn502() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(502));
+        server.enqueue(
+                new MockResponse().setHeader("Content-Type", "application/json").setBody("{\"embeddings\":[{\"values\":[0.1,0.2,0.3]}]}"));
+        setupClient();
+        client.setTestDimension(3);
+        client.setTestRetryBaseDelayMs(0L);
+
+        assertEquals(1, client.embedDocuments(List.of("chunk")).size());
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test
+    public void test_embedDocuments_exhaustedRetriesOn502AreRetryable() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(502));
+        server.enqueue(new MockResponse().setResponseCode(502));
+        setupClient();
+        client.setTestDimension(3);
+        client.setTestRetryMax(2);
+        client.setTestRetryBaseDelayMs(0L);
+
+        try {
+            client.embedDocuments(List.of("chunk"));
+            fail("expected RetryableEmbeddingException");
+        } catch (final RetryableEmbeddingException e) {
+            // expected
+        }
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test
+    public void test_embedQuery_doesNotRetryOn502() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(502));
+        setupClient();
+        client.setTestDimension(3);
+        client.setTestRetryMax(5);
+        client.setTestRetryBaseDelayMs(0L);
+
+        try {
+            client.embedQuery(List.of("query"));
+            fail("expected RetryableEmbeddingException");
+        } catch (final RetryableEmbeddingException e) {
+            assertTrue(e.getMessage().contains("502"), e.getMessage());
+        }
+        assertEquals("a waiting search must not sit through retries of a 502", 1, server.getRequestCount());
     }
 
     @Test
