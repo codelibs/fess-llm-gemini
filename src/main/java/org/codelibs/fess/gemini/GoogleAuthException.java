@@ -15,6 +15,8 @@
  */
 package org.codelibs.fess.gemini;
 
+import org.codelibs.fess.exception.FessSystemException;
+
 /**
  * Thrown when a Google access token cannot be obtained from Application Default Credentials.
  *
@@ -26,7 +28,7 @@ package org.codelibs.fess.gemini;
  *
  * @author FessProject
  */
-public class GoogleAuthException extends RuntimeException {
+public class GoogleAuthException extends FessSystemException {
 
     private static final long serialVersionUID = 1L;
 

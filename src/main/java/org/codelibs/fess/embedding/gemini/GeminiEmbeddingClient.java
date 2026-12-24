@@ -35,6 +35,7 @@ import org.apache.logging.log4j.Logger;
 import org.codelibs.core.lang.StringUtil;
 import org.codelibs.fess.embedding.AbstractEmbeddingClient;
 import org.codelibs.fess.embedding.EmbeddingException;
+import org.codelibs.fess.exception.FessSystemException;
 import org.codelibs.fess.gemini.GeminiApiUrl;
 import org.codelibs.fess.util.CredentialUrlUtil;
 
@@ -723,7 +724,7 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
      * received status code is retryable (per {@link #isRetryableStatus(int)}). Caught by
      * {@link #executeWithRetry(String, HttpCall)}; never escapes the client.
      */
-    static final class RetryableHttpException extends RuntimeException {
+    static final class RetryableHttpException extends FessSystemException {
         private static final long serialVersionUID = 1L;
         /** The HTTP status code that triggered the retry. */
         final int statusCode;

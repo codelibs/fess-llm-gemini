@@ -26,6 +26,11 @@ import org.junit.jupiter.api.Test;
 
 public class GeminiLlmClientRetryTest extends UnitFessTestCase {
 
+    @Test
+    public void test_getRetryMaxAttempts_default() {
+        assertEquals(3, new GeminiLlmClient().getRetryMaxAttempts());
+    }
+
     /**
      * Verifies that {@link GeminiLlmClient#executeWithRetry} invokes
      * {@link LlmStreamCallback#onRetry} once between every pair of attempts (i.e. n-1
