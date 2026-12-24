@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -894,29 +895,161 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
 
     @Test
     public void test_streamChat_emptyBody() throws IOException {
-        // Empty body with MockWebServer doesn't result in null body
-        // Just verify that no chunks are received
+        // Neither a finishReason nor [DONE] arrived, so there is no answer to report as complete.
         mockServer.enqueue(new MockResponse().setResponseCode(200).setBody("").addHeader("Content-Type", "application/json"));
 
         setupClientForMockServer();
 
-        final LlmChatRequest request = new LlmChatRequest().addUserMessage("Hello");
         final List<String> chunks = new ArrayList<>();
 
-        client.streamChat(request, new LlmStreamCallback() {
-            @Override
-            public void onChunk(final String content, final boolean done) {
-                chunks.add(content);
-            }
+        final LlmException e = streamChatExpectingFailure(chunks);
 
-            @Override
-            public void onError(final Throwable error) {
-                fail("Unexpected error: " + error.getMessage());
-            }
-        });
-
-        // No chunks should be received for empty body
+        assertEquals(LlmException.ERROR_INVALID_RESPONSE, e.getErrorCode());
         assertEquals(0, chunks.size());
+    }
+
+    @Test
+    public void test_streamChat_truncatedStream_invalidResponse() throws IOException {
+        // The chunked body ends cleanly, but Gemini never said that the answer is complete.
+        mockServer.enqueue(
+                new MockResponse().setChunkedBody("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\n", 16)
+                        .addHeader("Content-Type", "text/event-stream"));
+        setupClientForMockServer();
+        final List<String> chunks = new ArrayList<>();
+
+        final LlmException e = streamChatExpectingFailure(chunks);
+
+        assertEquals(LlmException.ERROR_INVALID_RESPONSE, e.getErrorCode());
+        assertEquals(List.of("partial"), chunks);
+    }
+
+    @Test
+    public void test_streamChat_errorEvent_throws() throws IOException {
+        final Map<Integer, String> expected = new LinkedHashMap<>();
+        expected.put(429, LlmException.ERROR_RATE_LIMIT);
+        expected.put(500, LlmException.ERROR_SERVICE_UNAVAILABLE);
+        expected.put(503, LlmException.ERROR_SERVICE_UNAVAILABLE);
+        expected.put(400, LlmException.ERROR_UNKNOWN);
+        setupClientForMockServer();
+        for (final Map.Entry<Integer, String> entry : expected.entrySet()) {
+            mockServer.enqueue(new MockResponse().setBody("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\n" //
+                    + "data: {\"error\":{\"code\":" + entry.getKey() + ",\"message\":\"boom\",\"status\":\"X\"}}\n\n" + "data: [DONE]\n\n")
+                    .addHeader("Content-Type", "text/event-stream"));
+            final List<String> chunks = new ArrayList<>();
+
+            final LlmException e = streamChatExpectingFailure(chunks);
+
+            final String message = "code " + entry.getKey();
+            assertEquals(message, entry.getValue(), e.getErrorCode());
+            assertEquals(message, List.of("partial"), chunks);
+        }
+    }
+
+    @Test
+    public void test_streamChat_doneWithoutFinishReason_succeeds() throws IOException {
+        mockServer.enqueue(
+                new MockResponse().setBody("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\ndata: [DONE]\n\n")
+                        .addHeader("Content-Type", "text/event-stream"));
+        setupClientForMockServer();
+        final List<String> chunks = new ArrayList<>();
+
+        client.streamChat(new LlmChatRequest().addUserMessage("Hello"), (content, done) -> chunks.add(content));
+
+        assertEquals(List.of("ok"), chunks);
+    }
+
+    @Test
+    public void test_streamChat_blockedPrompt_succeeds() throws IOException {
+        // A blocked prompt has no candidate and therefore no finishReason, yet the reply is complete.
+        mockServer.enqueue(new MockResponse().setBody("data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n")
+                .addHeader("Content-Type", "text/event-stream"));
+        setupClientForMockServer();
+        final List<String> chunks = new ArrayList<>();
+
+        client.streamChat(new LlmChatRequest().addUserMessage("Hello"), (content, done) -> chunks.add(content));
+
+        assertTrue(chunks.isEmpty());
+    }
+
+    /** Runs streamChat, expecting it to report the same LlmException to the callback and to the caller. */
+    private LlmException streamChatExpectingFailure(final List<String> chunks) {
+        final List<Throwable> errors = new ArrayList<>();
+        try {
+            client.streamChat(new LlmChatRequest().addUserMessage("Hello"), new LlmStreamCallback() {
+                @Override
+                public void onChunk(final String content, final boolean done) {
+                    assertFalse(done, "a failed stream must not be reported as done");
+                    chunks.add(content);
+                }
+
+                @Override
+                public void onError(final Throwable error) {
+                    errors.add(error);
+                }
+            });
+        } catch (final LlmException e) {
+            assertEquals(List.of(e), errors);
+            return e;
+        }
+        throw new AssertionError("expected LlmException");
+    }
+
+    @Test
+    public void test_streamChat_abandonedStreamIsNotDrained() throws IOException {
+        // Closing an unfinished entity reads it to its end, so the model would keep generating an answer
+        // nobody reads unless the request is cancelled first.
+        final StringBuilder body = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            body.append("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"chunk").append(i).append("\"}]}}]}\n\n");
+        }
+        // ~15 KB at 256 bytes per 200 ms: reading it to the end takes about 11 seconds.
+        mockServer.enqueue(new MockResponse().setBody(body.toString())
+                .addHeader("Content-Type", "text/event-stream")
+                .throttleBody(256, 200, java.util.concurrent.TimeUnit.MILLISECONDS));
+        setupClientForMockServer();
+
+        final IllegalStateException abort = new IllegalStateException("client disconnected");
+        final long start = System.currentTimeMillis();
+        try {
+            client.streamChat(new LlmChatRequest().addUserMessage("Hello"), (content, done) -> {
+                throw abort;
+            });
+            fail("expected the callback's exception to propagate");
+        } catch (final IllegalStateException e) {
+            assertSame(abort, e);
+        }
+        final long elapsed = System.currentTimeMillis() - start;
+        assertTrue("streamChat kept reading the abandoned stream for " + elapsed + "ms", elapsed < 3000);
+        assertEquals(1, mockServer.getRequestCount());
+    }
+
+    @Test
+    public void test_streamChat_droppedStream_connectionError() throws IOException {
+        mockServer.enqueue(new MockResponse()
+                .setBody("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}]}\n\n"
+                        + "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" World\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+                .addHeader("Content-Type", "text/event-stream")
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+        setupClientForMockServer();
+
+        final List<Throwable> errors = new ArrayList<>();
+        try {
+            client.streamChat(new LlmChatRequest().addUserMessage("Hello"), new LlmStreamCallback() {
+                @Override
+                public void onChunk(final String content, final boolean done) {
+                    // swallow
+                }
+
+                @Override
+                public void onError(final Throwable error) {
+                    errors.add(error);
+                }
+            });
+            fail("expected LlmException");
+        } catch (final LlmException e) {
+            assertEquals(LlmException.ERROR_CONNECTION, e.getErrorCode());
+        }
+        assertEquals(1, errors.size());
     }
 
     @Test
@@ -1301,22 +1434,12 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
 
         setupClientForMockServer();
 
-        final LlmChatRequest request = new LlmChatRequest().addUserMessage("Hello");
         final List<String> chunks = new ArrayList<>();
 
-        client.streamChat(request, new LlmStreamCallback() {
-            @Override
-            public void onChunk(final String content, final boolean done) {
-                chunks.add(content);
-            }
+        // No candidate ever carried a finishReason, and no blockReason explains why.
+        final LlmException e = streamChatExpectingFailure(chunks);
 
-            @Override
-            public void onError(final Throwable error) {
-                fail("Unexpected error: " + error.getMessage());
-            }
-        });
-
-        // No chunks should be added for empty candidates
+        assertEquals(LlmException.ERROR_INVALID_RESPONSE, e.getErrorCode());
         assertEquals(0, chunks.size());
     }
 
@@ -2929,12 +3052,12 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
 
     @Test
     public void test_streamChat_logShowsNullsWhenNoFinishReasonOrUsage() throws IOException {
-        // Stream that ends without any finishReason or usageMetadata.
+        // Stream that ends with [DONE] only, without any finishReason or usageMetadata.
         // The log must still be emitted (no NPE) and show the absence explicitly as null.
         final String streamResponse = """
-                [
-                {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}
-                ]
+                data: {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}
+
+                data: [DONE]
                 """;
         mockServer.enqueue(new MockResponse().setBody(streamResponse).addHeader("Content-Type", "application/json"));
         setupClientForMockServer();
@@ -3252,6 +3375,52 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
             t = t.getCause();
         }
         return false;
+    }
+
+    @Test
+    public void test_chat_readTimeoutIsReportedAsTimeout() {
+        mockServer.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
+        setupClientWithShortTimeout();
+        try {
+            client.chat(new LlmChatRequest().addUserMessage("Hello"));
+            fail("expected LlmException");
+        } catch (final LlmException e) {
+            assertEquals(LlmException.ERROR_TIMEOUT, e.getErrorCode());
+        }
+    }
+
+    @Test
+    public void test_streamChat_readTimeoutMidStreamIsReportedAsTimeout() {
+        // the headers arrive, the body does not within the response timeout
+        mockServer.enqueue(new MockResponse().addHeader("Content-Type", "text/event-stream")
+                .setBody("data: [DONE]\n\n")
+                .setBodyDelay(3, java.util.concurrent.TimeUnit.SECONDS));
+        setupClientWithShortTimeout();
+        final List<Throwable> errors = new ArrayList<>();
+        try {
+            client.streamChat(new LlmChatRequest().addUserMessage("Hello"), new LlmStreamCallback() {
+                @Override
+                public void onChunk(final String content, final boolean done) {
+                    // swallow
+                }
+
+                @Override
+                public void onError(final Throwable t) {
+                    errors.add(t);
+                }
+            });
+            fail("expected LlmException");
+        } catch (final LlmException e) {
+            assertEquals(LlmException.ERROR_TIMEOUT, e.getErrorCode());
+        }
+        assertEquals(1, errors.size());
+    }
+
+    private void setupClientWithShortTimeout() {
+        setupClientForMockServer();
+        client.destroy();
+        client.setTestTimeout(500);
+        client.init();
     }
 
     private void setupClientForMockServer() {

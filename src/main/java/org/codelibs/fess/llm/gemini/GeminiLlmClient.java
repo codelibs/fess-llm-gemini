@@ -18,6 +18,7 @@ package org.codelibs.fess.llm.gemini;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,6 +30,7 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
@@ -353,7 +355,7 @@ public class GeminiLlmClient extends AbstractLlmClient {
             throw new LlmException("Gemini API retryable exhausted", LlmException.ERROR_CONNECTION, e);
         } catch (final Exception e) {
             logger.warn("[LLM:GEMINI] Failed to call Gemini API. url={}, error={}", maskApiKeyInUrl(url), e.getMessage(), e);
-            throw new LlmException("Failed to call Gemini API", LlmException.ERROR_CONNECTION, e);
+            throw new LlmException("Failed to call Gemini API", transportErrorCode(e), e);
         }
     }
 
@@ -431,166 +433,199 @@ public class GeminiLlmClient extends AbstractLlmClient {
                     Integer thoughtsTokenCount = null;
                     Integer totalTokenCount = null;
                     String lastModelVersion = null;
+                    // Set by a finishReason or [DONE]; some compatible servers send only one of them.
+                    boolean streamDone = false;
                     try (BufferedReader reader =
                             new BufferedReader(new InputStreamReader(response.getEntity().getContent(), StandardCharsets.UTF_8))) {
                         final StringBuilder jsonBuffer = new StringBuilder();
                         int braceDepth = 0;
                         boolean inString = false;
-                        boolean streamDone = false;
 
                         String line;
-                        while ((line = reader.readLine()) != null && !streamDone) {
-                            if (StringUtil.isBlank(line)) {
-                                continue;
-                            }
-                            // SSE comment line, e.g. ": keepalive"
-                            if (line.charAt(0) == ':') {
-                                continue;
-                            }
-                            // SSE terminator sometimes used by proxies / older deployments
-                            final String trimmed = line.trim();
-                            if ("data: [DONE]".equals(trimmed) || "[DONE]".equals(trimmed)) {
-                                streamDone = true;
-                                continue;
-                            }
-
-                            for (int ci = 0; ci < line.length() && !streamDone; ci++) {
-                                final char c = line.charAt(ci);
-
-                                if (braceDepth == 0) {
-                                    // Outside JSON object - skip array-level delimiters
-                                    if (c == '{') {
-                                        braceDepth = 1;
-                                        jsonBuffer.setLength(0);
-                                        jsonBuffer.append(c);
-                                    }
+                        try {
+                            while ((line = reader.readLine()) != null && !streamDone) {
+                                if (StringUtil.isBlank(line)) {
+                                    continue;
+                                }
+                                // SSE comment line, e.g. ": keepalive"
+                                if (line.charAt(0) == ':') {
+                                    continue;
+                                }
+                                // SSE terminator sometimes used by proxies / older deployments
+                                final String trimmed = line.trim();
+                                if ("data: [DONE]".equals(trimmed) || "[DONE]".equals(trimmed)) {
+                                    streamDone = true;
                                     continue;
                                 }
 
-                                // Inside JSON object
-                                jsonBuffer.append(c);
+                                for (int ci = 0; ci < line.length() && !streamDone; ci++) {
+                                    final char c = line.charAt(ci);
 
-                                if (inString) {
-                                    if (c == '\\') {
-                                        // Escape sequence - append next char(s) and skip
-                                        ci++;
-                                        if (ci < line.length()) {
-                                            final char escaped = line.charAt(ci);
-                                            jsonBuffer.append(escaped);
-                                            if (escaped == 'u') {
-                                                // Unicode escape sequence - skip 4 hex digits
-                                                final int end = Math.min(ci + 4, line.length() - 1);
-                                                for (int ui = ci + 1; ui <= end; ui++) {
-                                                    jsonBuffer.append(line.charAt(ui));
-                                                }
-                                                ci = end;
-                                            }
-                                        }
-                                    } else if (c == '"') {
-                                        inString = false;
-                                    }
-                                } else {
-                                    if (c == '"') {
-                                        inString = true;
-                                    } else if (c == '{') {
-                                        braceDepth++;
-                                    } else if (c == '}') {
-                                        braceDepth--;
-                                        if (braceDepth == 0) {
-                                            // Complete JSON object accumulated
-                                            final String jsonStr = jsonBuffer.toString();
+                                    if (braceDepth == 0) {
+                                        // Outside JSON object - skip array-level delimiters
+                                        if (c == '{') {
+                                            braceDepth = 1;
                                             jsonBuffer.setLength(0);
+                                            jsonBuffer.append(c);
+                                        }
+                                        continue;
+                                    }
 
-                                            try {
-                                                final JsonNode jsonNode = objectMapper.readTree(jsonStr);
-                                                objectCount++;
-                                                if (logger.isDebugEnabled()) {
-                                                    logger.debug("[LLM:GEMINI] streamObject#{} json={}", objectCount, jsonStr);
-                                                }
-                                                if (jsonNode.has("responseId") && !jsonNode.get("responseId").isNull()) {
-                                                    lastResponseId = jsonNode.get("responseId").asText();
-                                                }
-                                                if (jsonNode.hasNonNull("modelVersion")) {
-                                                    lastModelVersion = jsonNode.get("modelVersion").asText();
-                                                }
-                                                if (jsonNode.has("promptFeedback")) {
-                                                    final JsonNode pf = jsonNode.get("promptFeedback");
-                                                    if (pf.has("blockReason") && !pf.get("blockReason").isNull()) {
-                                                        lastBlockReason = pf.get("blockReason").asText();
-                                                    }
-                                                }
-                                                if (jsonNode.has("usageMetadata")) {
-                                                    final JsonNode usage = jsonNode.get("usageMetadata");
-                                                    if (usage.has("promptTokenCount")) {
-                                                        promptTokenCount = usage.get("promptTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("cachedContentTokenCount")) {
-                                                        cachedContentTokenCount = usage.get("cachedContentTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("candidatesTokenCount")) {
-                                                        candidatesTokenCount = usage.get("candidatesTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("thoughtsTokenCount")) {
-                                                        thoughtsTokenCount = usage.get("thoughtsTokenCount").asInt();
-                                                    }
-                                                    if (usage.has("totalTokenCount")) {
-                                                        totalTokenCount = usage.get("totalTokenCount").asInt();
-                                                    }
-                                                }
+                                    // Inside JSON object
+                                    jsonBuffer.append(c);
 
-                                                boolean done = false;
-                                                if (jsonNode.has("candidates") && jsonNode.get("candidates").isArray()
-                                                        && jsonNode.get("candidates").size() > 0) {
-                                                    final JsonNode firstCandidate = jsonNode.get("candidates").get(0);
-                                                    final String safetyDetail = stringifySafetyRatings(firstCandidate);
-                                                    if (safetyDetail != null) {
-                                                        lastSafetyRatings = safetyDetail;
+                                    if (inString) {
+                                        if (c == '\\') {
+                                            // Escape sequence - append next char(s) and skip
+                                            ci++;
+                                            if (ci < line.length()) {
+                                                final char escaped = line.charAt(ci);
+                                                jsonBuffer.append(escaped);
+                                                if (escaped == 'u') {
+                                                    // Unicode escape sequence - skip 4 hex digits
+                                                    final int end = Math.min(ci + 4, line.length() - 1);
+                                                    for (int ui = ci + 1; ui <= end; ui++) {
+                                                        jsonBuffer.append(line.charAt(ui));
                                                     }
-                                                    final String reason = extractFinishReason(firstCandidate);
-                                                    if (reason != null) {
-                                                        lastFinishReason = reason;
-                                                        done = true;
+                                                    ci = end;
+                                                }
+                                            }
+                                        } else if (c == '"') {
+                                            inString = false;
+                                        }
+                                    } else {
+                                        if (c == '"') {
+                                            inString = true;
+                                        } else if (c == '{') {
+                                            braceDepth++;
+                                        } else if (c == '}') {
+                                            braceDepth--;
+                                            if (braceDepth == 0) {
+                                                // Complete JSON object accumulated
+                                                final String jsonStr = jsonBuffer.toString();
+                                                jsonBuffer.setLength(0);
+
+                                                try {
+                                                    final JsonNode jsonNode = objectMapper.readTree(jsonStr);
+                                                    objectCount++;
+                                                    if (logger.isDebugEnabled()) {
+                                                        logger.debug("[LLM:GEMINI] streamObject#{} json={}", objectCount, jsonStr);
+                                                    }
+                                                    // A failure after HTTP 200 can only be reported inside the stream.
+                                                    if (jsonNode.hasNonNull("error")) {
+                                                        final JsonNode error = jsonNode.get("error");
+                                                        // code is the HTTP status the failure stands for.
+                                                        final int code = error.path("code").asInt(0);
+                                                        logger.warn(
+                                                                "[LLM:GEMINI] Stream error event. responseId={}, code={}, status={}, message={}",
+                                                                lastResponseId, code, error.path("status").asText(""),
+                                                                truncateForLog(error.path("message").asText("")));
+                                                        // As when retries run out, a server error means the service is unavailable.
+                                                        throw new LlmException("Gemini API stream error: " + code,
+                                                                code != 429 && isRetryableStatus(code)
+                                                                        ? LlmException.ERROR_SERVICE_UNAVAILABLE
+                                                                        : resolveErrorCode(code));
+                                                    }
+                                                    if (jsonNode.has("responseId") && !jsonNode.get("responseId").isNull()) {
+                                                        lastResponseId = jsonNode.get("responseId").asText();
+                                                    }
+                                                    if (jsonNode.hasNonNull("modelVersion")) {
+                                                        lastModelVersion = jsonNode.get("modelVersion").asText();
+                                                    }
+                                                    if (jsonNode.has("promptFeedback")) {
+                                                        final JsonNode pf = jsonNode.get("promptFeedback");
+                                                        if (pf.has("blockReason") && !pf.get("blockReason").isNull()) {
+                                                            lastBlockReason = pf.get("blockReason").asText();
+                                                        }
+                                                    }
+                                                    if (jsonNode.has("usageMetadata")) {
+                                                        final JsonNode usage = jsonNode.get("usageMetadata");
+                                                        if (usage.has("promptTokenCount")) {
+                                                            promptTokenCount = usage.get("promptTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("cachedContentTokenCount")) {
+                                                            cachedContentTokenCount = usage.get("cachedContentTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("candidatesTokenCount")) {
+                                                            candidatesTokenCount = usage.get("candidatesTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("thoughtsTokenCount")) {
+                                                            thoughtsTokenCount = usage.get("thoughtsTokenCount").asInt();
+                                                        }
+                                                        if (usage.has("totalTokenCount")) {
+                                                            totalTokenCount = usage.get("totalTokenCount").asInt();
+                                                        }
                                                     }
 
-                                                    if (firstCandidate.has("content") && firstCandidate.get("content").has("parts")) {
-                                                        final JsonNode parts = firstCandidate.get("content").get("parts");
-                                                        boolean textSent = false;
-                                                        if (parts.isArray()) {
-                                                            for (int pi = 0; pi < parts.size(); pi++) {
-                                                                final JsonNode part = parts.get(pi);
-                                                                // Skip thinking parts
-                                                                if (part.has("thought") && part.get("thought").asBoolean(false)) {
-                                                                    continue;
-                                                                }
-                                                                if (part.has("text")) {
-                                                                    callback.onChunk(part.get("text").asText(), done);
-                                                                    if (chunkCount == 0) {
-                                                                        firstChunkTime = System.currentTimeMillis() - startTime;
+                                                    boolean done = false;
+                                                    if (jsonNode.has("candidates") && jsonNode.get("candidates").isArray()
+                                                            && jsonNode.get("candidates").size() > 0) {
+                                                        final JsonNode firstCandidate = jsonNode.get("candidates").get(0);
+                                                        final String safetyDetail = stringifySafetyRatings(firstCandidate);
+                                                        if (safetyDetail != null) {
+                                                            lastSafetyRatings = safetyDetail;
+                                                        }
+                                                        final String reason = extractFinishReason(firstCandidate);
+                                                        if (reason != null) {
+                                                            lastFinishReason = reason;
+                                                            done = true;
+                                                        }
+
+                                                        if (firstCandidate.has("content") && firstCandidate.get("content").has("parts")) {
+                                                            final JsonNode parts = firstCandidate.get("content").get("parts");
+                                                            boolean textSent = false;
+                                                            if (parts.isArray()) {
+                                                                for (int pi = 0; pi < parts.size(); pi++) {
+                                                                    final JsonNode part = parts.get(pi);
+                                                                    // Skip thinking parts
+                                                                    if (part.has("thought") && part.get("thought").asBoolean(false)) {
+                                                                        continue;
                                                                     }
-                                                                    chunkCount++;
-                                                                    textSent = true;
+                                                                    if (part.has("text")) {
+                                                                        callback.onChunk(part.get("text").asText(), done);
+                                                                        if (chunkCount == 0) {
+                                                                            firstChunkTime = System.currentTimeMillis() - startTime;
+                                                                        }
+                                                                        chunkCount++;
+                                                                        textSent = true;
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        if (done && !textSent) {
+                                                            if (done && !textSent) {
+                                                                callback.onChunk("", true);
+                                                            }
+                                                        } else if (done) {
                                                             callback.onChunk("", true);
                                                         }
-                                                    } else if (done) {
-                                                        callback.onChunk("", true);
-                                                    }
 
-                                                    if (done) {
-                                                        streamDone = true;
+                                                        if (done) {
+                                                            streamDone = true;
+                                                        }
                                                     }
+                                                } catch (final JacksonException e) {
+                                                    logger.warn("[LLM:GEMINI] Failed to parse streaming response. json={}", jsonStr, e);
                                                 }
-                                            } catch (final JacksonException e) {
-                                                logger.warn("[LLM:GEMINI] Failed to parse streaming response. json={}", jsonStr, e);
                                             }
                                         }
                                     }
                                 }
                             }
+                        } catch (final IOException | RuntimeException e) {
+                            // Closing the reader would otherwise read the rest of the answer to its end (HttpCore
+                            // drains an unfinished entity to reuse the connection), so Gemini would keep generating
+                            // an answer nobody reads.
+                            httpRequest.cancel();
+                            throw e;
                         }
+                    }
+
+                    // A blocked prompt has no candidate to carry a finishReason, so blockReason completes the reply too.
+                    if (!streamDone && lastBlockReason == null) {
+                        logger.warn(
+                                "[LLM:GEMINI] Stream ended without finishReason or [DONE]. responseId={}, chunkCount={}, objectCount={}",
+                                lastResponseId, chunkCount, objectCount);
+                        throw new LlmException("Gemini API stream ended without finishReason or [DONE]",
+                                LlmException.ERROR_INVALID_RESPONSE);
                     }
 
                     final long elapsed = System.currentTimeMillis() - startTime;
@@ -627,12 +662,12 @@ public class GeminiLlmClient extends AbstractLlmClient {
             throw e;
         } catch (final IOException e) {
             logger.warn("[LLM:GEMINI] Failed to stream from Gemini API. url={}, error={}", maskApiKeyInUrl(url), e.getMessage(), e);
-            final LlmException llmException = new LlmException("Failed to stream from Gemini API", LlmException.ERROR_CONNECTION, e);
+            final LlmException llmException = new LlmException("Failed to stream from Gemini API", transportErrorCode(e), e);
             callback.onError(llmException);
             throw llmException;
         } catch (final ParseException e) {
             logger.warn("[LLM:GEMINI] Failed to stream from Gemini API. url={}, error={}", maskApiKeyInUrl(url), e.getMessage(), e);
-            final LlmException llmException = new LlmException("Failed to stream from Gemini API", LlmException.ERROR_CONNECTION, e);
+            final LlmException llmException = new LlmException("Failed to stream from Gemini API", transportErrorCode(e), e);
             callback.onError(llmException);
             throw llmException;
         }
@@ -1608,4 +1643,23 @@ public class GeminiLlmClient extends AbstractLlmClient {
         return statusCode == 429 || statusCode == 500 || statusCode == 503 || statusCode == 504;
     }
 
+    /**
+     * Returns the error code of a call that failed in transport: {@code timeout} when the failure, or one of
+     * its causes, is a timeout, {@code connection_error} otherwise (DNS, TCP, TLS, dropped connection).
+     *
+     * @param e the failure.
+     * @return the {@link LlmException} error code.
+     */
+    static String transportErrorCode(final Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            // SocketTimeoutException is an InterruptedIOException; HttpClient's connect timeout is listed for clarity
+            if (t instanceof InterruptedIOException || t instanceof ConnectTimeoutException) {
+                return LlmException.ERROR_TIMEOUT;
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return LlmException.ERROR_CONNECTION;
+    }
 }
