@@ -403,6 +403,16 @@ public class GeminiLlmClientAdcTest extends UnitFessTestCase {
     }
 
     @Test
+    public void test_tokenEndpointDoesNotAnswer_timeout() throws Exception {
+        client.timeoutMs = 500;
+        tokenServer.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
+
+        final LlmException e = assertThrows(LlmException.class, () -> client.chat(hello()));
+
+        assertEquals(LlmException.ERROR_TIMEOUT, e.getErrorCode());
+    }
+
+    @Test
     public void test_streamChat_authFailureReachesTheCallback() throws Exception {
         tokenServer.enqueue(new MockResponse().setResponseCode(400).setBody("{\"error\":\"invalid_grant\"}"));
         final RecordingCallback callback = new RecordingCallback();
@@ -640,6 +650,7 @@ public class GeminiLlmClientAdcTest extends UnitFessTestCase {
         String apiKey = "";
         String apiUrl = "https://generativelanguage.googleapis.com/v1beta";
         long retryBaseDelayMs = 1L;
+        int timeoutMs = 30000;
 
         @Override
         protected String getConfigString(final String keySuffix, final String defaultValue) {
@@ -669,7 +680,7 @@ public class GeminiLlmClientAdcTest extends UnitFessTestCase {
 
         @Override
         protected int getTimeout() {
-            return 30000;
+            return timeoutMs;
         }
 
         @Override

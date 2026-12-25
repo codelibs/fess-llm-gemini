@@ -135,7 +135,8 @@ final class GeminiAdcSupport {
      *
      * @param request the request to authenticate
      * @throws LlmException {@code auth_error} when the credentials are missing or rejected,
-     *             {@code connection_error} when the token endpoint is unreachable
+     *             {@code timeout} when the token endpoint does not answer in time,
+     *             {@code connection_error} when it cannot be reached otherwise
      */
     void authenticate(final HttpUriRequestBase request) {
         final AdcAccessToken token;
@@ -144,7 +145,7 @@ final class GeminiAdcSupport {
         } catch (final GoogleAuthException e) {
             logger.warn("[LLM:GEMINI] Could not obtain a Google access token. reason={}", e.getMessage());
             throw new LlmException("Failed to obtain a Google access token: " + e.getMessage(),
-                    e.isAuthFailure() ? LlmException.ERROR_AUTH : LlmException.ERROR_CONNECTION, e);
+                    e.isAuthFailure() ? LlmException.ERROR_AUTH : GeminiLlmClient.transportErrorCode(e), e);
         }
         request.setHeader("Authorization", "Bearer " + token.value());
         if (token.quotaProjectId() != null) {
@@ -194,7 +195,7 @@ final class GeminiAdcSupport {
                 project = tokenProvider.getProjectId();
             } catch (final GoogleAuthException e) {
                 throw new LlmException("Failed to determine the Google Cloud project: " + e.getMessage(),
-                        e.isAuthFailure() ? LlmException.ERROR_AUTH : LlmException.ERROR_CONNECTION, e);
+                        e.isAuthFailure() ? LlmException.ERROR_AUTH : GeminiLlmClient.transportErrorCode(e), e);
             }
         }
         if (project == null) {
