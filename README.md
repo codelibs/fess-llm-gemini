@@ -124,7 +124,7 @@ silently ignored.
 | `content_chunker.embedding.gemini.query.task_type` | `RETRIEVAL_QUERY` | Gemini `taskType` sent when embedding query texts. Set to an empty string to omit the field for models/API versions that don't support it. |
 | `content_chunker.embedding.gemini.timeout` | `60000` | HTTP request timeout in milliseconds |
 | `content_chunker.embedding.gemini.availability.check.interval` | `60` | Interval (seconds) for checking API availability |
-| `content_chunker.embedding.gemini.retry.max` | `10` | Maximum HTTP retry attempts on `429` / `500` / `503` / `504` (no `502`, unlike the sibling Ollama client) |
+| `content_chunker.embedding.gemini.retry.max` | `10` | Maximum HTTP retry attempts on `429` / `500` / `503` / `504`, and on `502` for document embedding only (a query embedding does not retry `502`) |
 | `content_chunker.embedding.gemini.retry.base.delay.ms` | `2000` | Base delay (ms) for exponential backoff between retries |
 
 Also requires the shared `content_chunker.embedding.dimension` property (embedding vector

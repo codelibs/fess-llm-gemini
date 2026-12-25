@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.entity.StringEntity;
@@ -35,6 +36,7 @@ import org.apache.logging.log4j.Logger;
 import org.codelibs.core.lang.StringUtil;
 import org.codelibs.fess.embedding.AbstractEmbeddingClient;
 import org.codelibs.fess.embedding.EmbeddingException;
+import org.codelibs.fess.embedding.RetryableEmbeddingException;
 import org.codelibs.fess.exception.FessSystemException;
 import org.codelibs.fess.gemini.GeminiApiUrl;
 import org.codelibs.fess.util.CredentialUrlUtil;
@@ -53,8 +55,8 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>Retry semantics, timeout handling, and the {@code x-goog-api-key} auth
  * header mirror {@code org.codelibs.fess.llm.gemini.GeminiLlmClient}'s
- * conventions rather than the sibling {@code OllamaEmbeddingClient}'s: only
- * {@code 429/500/503/504} are retried (no {@code 502}) and connect-level
+ * conventions rather than the sibling {@code OllamaEmbeddingClient}'s:
+ * {@code 429/500/503/504} are retried, {@code 502} only for document embedding, and connect-level
  * {@link IOException}/{@link ParseException} are never retried. A single backoff
  * sleep is capped at the fixed {@link #MAX_BACKOFF_MS} (like {@code OllamaEmbeddingClient};
  * {@code GeminiLlmClient} reads its cap from {@code rag.llm.gemini.retry.max.delay.ms}) so a
@@ -106,6 +108,12 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
 
     /** Default {@code taskType} sent when embedding query texts. */
     protected static final String DEFAULT_QUERY_TASK_TYPE = "RETRIEVAL_QUERY";
+
+    /** The operation label of a query embedding, which searches and chats wait for. */
+    private static final String QUERY_OPERATION = "embedQuery";
+
+    /** The {@code ErrorInfo} reason of the {@code 400} that answers an API key Gemini does not accept. */
+    private static final String INVALID_API_KEY_REASON = "API_KEY_INVALID";
 
     /**
      * Model-name prefix of the legacy Gemini/PaLM embedding line ({@code embedding-001},
@@ -246,7 +254,7 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
     @Override
     public List<float[]> embedQuery(final List<String> texts) {
         if (texts == null || texts.isEmpty()) {
-            return callEmbedApi("embedQuery", texts, getQueryTaskType());
+            return callEmbedApi(QUERY_OPERATION, texts, getQueryTaskType());
         }
         final List<String> plainTexts = new ArrayList<>(texts.size());
         for (final String text : texts) {
@@ -256,7 +264,7 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
             }
             plainTexts.add(plain);
         }
-        return callEmbedApi("embedQuery", plainTexts, getQueryTaskType());
+        return callEmbedApi(QUERY_OPERATION, plainTexts, getQueryTaskType());
     }
 
     /**
@@ -349,7 +357,10 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
      * @param texts the input texts to embed in this single call, in order
      * @param taskType the Gemini {@code taskType} value to send, or blank to omit the field
      * @return the parsed vectors, one per input text, in the same order
-     * @throws EmbeddingException if the provider call fails or returns an unusable response
+     * @throws RetryableEmbeddingException if the provider could not be reached, kept failing with a retryable status,
+     *         or failed in a way that says nothing about the texts (see {@link #isProviderFailure(int)} and
+     *         {@link #isInvalidApiKey(HttpEntity)})
+     * @throws EmbeddingException if the provider call otherwise fails or returns an unusable response
      */
     private List<float[]> callEmbedApiBatch(final String operation, final List<String> texts, final String taskType) {
         requireNoUserInfoApiUrl();
@@ -369,12 +380,21 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
                 try (var response = getHttpClient().execute(httpRequest)) {
                     final int statusCode = response.getCode();
                     if (statusCode < 200 || statusCode >= 300) {
-                        if (isRetryableStatus(statusCode)) {
+                        // 502 is retried for documents only: a search or chat waiting for its query
+                        // embedding falls back at once instead of sitting through the backoff.
+                        if (isRetryableStatus(statusCode) || statusCode == 502 && !QUERY_OPERATION.equals(operation)) {
                             throw new RetryableHttpException(statusCode, response.getReasonPhrase());
                         }
                         logger.warn("[Embedding:GEMINI] API error. url={}, statusCode={}, message={}", maskedUrl, statusCode,
                                 response.getReasonPhrase());
-                        throw new EmbeddingException("Gemini API error: " + statusCode + " " + response.getReasonPhrase());
+                        final String message = "Gemini API error: " + statusCode + " " + response.getReasonPhrase();
+                        if (isProviderFailure(statusCode)) {
+                            throw new RetryableEmbeddingException(message);
+                        }
+                        if (statusCode == 400 && isInvalidApiKey(response.getEntity())) {
+                            throw new RetryableEmbeddingException(message + " (" + INVALID_API_KEY_REASON + ")");
+                        }
+                        throw new EmbeddingException(message);
                     }
                     final String responseBody = response.getEntity() != null ? EntityUtils.toString(response.getEntity()) : "";
                     final List<float[]> vectors = parseEmbedResponse(responseBody, texts.size(), dimension);
@@ -387,6 +407,11 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
             throw e;
         } catch (final Exception e) {
             logger.warn("[Embedding:GEMINI] Failed to call Gemini embed API. url={}, error={}", maskedUrl, e.getMessage(), e);
+            // An I/O failure (refused, closed without a response, timed out, retries exhausted) says nothing
+            // about the texts, so the chunk job must leave the documents pending.
+            if (e instanceof IOException) {
+                throw new RetryableEmbeddingException("Failed to call Gemini embed API", e);
+            }
             throw new EmbeddingException("Failed to call Gemini embed API", e);
         }
     }
@@ -747,15 +772,53 @@ public class GeminiEmbeddingClient extends AbstractEmbeddingClient {
     /**
      * Returns whether the given HTTP status code should be retried. Retryable statuses
      * are {@code 429} (RESOURCE_EXHAUSTED), {@code 500} (INTERNAL),
-     * {@code 503} (UNAVAILABLE), and {@code 504} (DEADLINE_EXCEEDED). Unlike
-     * {@code OllamaEmbeddingClient}, {@code 502} is deliberately excluded, matching
-     * {@code GeminiLlmClient.isRetryableStatus}.
+     * {@code 503} (UNAVAILABLE), and {@code 504} (DEADLINE_EXCEEDED). {@code 502} is not in this
+     * list: the call body retries it for document embedding only.
      *
      * @param statusCode the HTTP status code.
      * @return {@code true} when the status is retryable.
      */
     static boolean isRetryableStatus(final int statusCode) {
         return statusCode == 429 || statusCode == 500 || statusCode == 503 || statusCode == 504;
+    }
+
+    /**
+     * Whether a status that is not retried lies with the provider or its configuration rather than
+     * with the texts: an unauthenticated caller ({@code 401}), a depleted prepaid balance ({@code 402}), no access to the model ({@code 403}), an
+     * unknown model or path ({@code 404}), or a gateway failure ({@code 502}, on a query embedding). The
+     * same texts can be embedded later, so it is not a document failure. An API key that Gemini does not
+     * accept is answered with {@code 400}, which {@link #isInvalidApiKey(HttpEntity)} tells apart.
+     *
+     * @param statusCode the HTTP status code.
+     * @return {@code true} when the documents must be left pending.
+     */
+    private static boolean isProviderFailure(final int statusCode) {
+        return statusCode == 401 || statusCode == 402 || statusCode == 403 || statusCode == 404 || statusCode == 502;
+    }
+
+    /**
+     * Whether the body of a {@code 400} says that the API key, not the request, was rejected: Gemini
+     * answers an API key it does not accept with {@code 400 INVALID_ARGUMENT} and an {@code ErrorInfo}
+     * detail whose {@code reason} is {@code API_KEY_INVALID}. Only that field counts; any other
+     * {@code 400}, and a body that cannot be read, is treated as a failure of the request.
+     *
+     * @param entity the error response body, may be {@code null}.
+     * @return {@code true} when the key was rejected.
+     */
+    private static boolean isInvalidApiKey(final HttpEntity entity) {
+        if (entity == null) {
+            return false;
+        }
+        try {
+            for (final JsonNode detail : objectMapper.readTree(EntityUtils.toString(entity)).path("error").path("details")) {
+                if (INVALID_API_KEY_REASON.equals(detail.path("reason").asString(""))) {
+                    return true;
+                }
+            }
+        } catch (final IOException | ParseException | JacksonException e) {
+            // no evidence about the key: the 400 stays a failure of the request
+        }
+        return false;
     }
 
     /**
