@@ -2287,8 +2287,8 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
     public void test_buildRequestBody_gemini3FlashLiteUsesMinimalForZeroBudget() throws Exception {
         setupClientForMockServer();
         final LlmChatRequest request = new LlmChatRequest().addUserMessage("hi").setMaxTokens(1024).setThinkingBudget(0);
-        // The default model gemini-3.1-flash-lite-preview also supports MINIMAL.
-        final String json = client.testBuildRequestBodyForModel(request, "gemini-3.1-flash-lite-preview");
+        // The default model gemini-3.5-flash-lite also supports MINIMAL.
+        final String json = client.testBuildRequestBodyForModel(request, "gemini-3.5-flash-lite");
         final JsonNode body = new tools.jackson.databind.ObjectMapper().readTree(json);
         assertEquals("MINIMAL", body.path("generationConfig").path("thinkingConfig").path("thinkingLevel").asText());
     }
@@ -2385,7 +2385,7 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
     public void test_supportsMinimalThinking_flashAndFlashLite() {
         assertTrue(client.supportsMinimalThinking("gemini-3-flash"));
         assertTrue(client.supportsMinimalThinking("gemini-3-flash-preview"));
-        assertTrue(client.supportsMinimalThinking("gemini-3.1-flash-lite-preview"));
+        assertTrue(client.supportsMinimalThinking("gemini-3.5-flash-lite"));
     }
 
     @Test
@@ -2421,7 +2421,7 @@ public class GeminiLlmClientTest extends UnitFessTestCase {
     @Test
     public void test_budgetToThinkingLevel_minimalForFlashWhenZero() {
         assertEquals("MINIMAL", client.budgetToThinkingLevel(0, "gemini-3-flash"));
-        assertEquals("MINIMAL", client.budgetToThinkingLevel(-1, "gemini-3.1-flash-lite-preview"));
+        assertEquals("MINIMAL", client.budgetToThinkingLevel(-1, "gemini-3.5-flash-lite"));
     }
 
     @Test

@@ -83,7 +83,7 @@ public class GeminiEmbeddingClientQueryTest extends UnitFessTestCase {
         // Every string here passes SemanticChunkSearcher#isPlainQuery, so it is exactly the
         // population that reaches embedQuery from the semantic branch.
         final List<String> plain = List.of("自転車 変速 調整 方法", "珈琲 焙煎 温度 コーヒー豆", "bicycle derailleur adjustment", "天体観測 必要なもの 初心者 準備",
-                "焙煎の温度はどのくらいですか", "gemini-embedding-001", "gemini-3.1-flash-lite-preview", "machine-learning 入門", "Fess", "検索エンジン");
+                "焙煎の温度はどのくらいですか", "gemini-embedding-001", "gemini-3.5-flash-lite", "machine-learning 入門", "Fess", "検索エンジン");
         for (final String q : plain) {
             assertEquals(q, client.toPlainQuery(q));
         }
